@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agentos-dev",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["dev"],
+      "port": 3000
+    },
+    {
+      "name": "agentos-dev-no-worker",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["exec", "turbo", "run", "dev", "--filter=!@agentos/worker"],
+      "port": 3000
+    }
+  ]
+}

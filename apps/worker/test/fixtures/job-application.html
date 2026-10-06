@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Software Engineer – Acme</title>
+  </head>
+  <body>
+    <h1>Software Engineer</h1>
+    <p>Acme builds rockets. You will write TypeScript all day.</p>
+    <a href="#application">Apply for this job</a>
+    <form role="search" id="search">
+      <input type="search" name="q" aria-label="Search jobs" /><button>Search</button>
+    </form>
+    <form id="application">
+      <label for="first">First Name *</label><input id="first" name="first_name" required />
+      <label for="last">Last Name *</label><input id="last" name="last_name" required />
+      <label for="email">Email *</label><input id="email" type="email" required />
+      <div class="field">
+        <div class="application-label">Phone</div>
+        <div><input name="phone" type="tel" /></div>
+      </div>
+      <label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin" />
+      <label for="resume" class="button">Attach Resume/CV</label>
+      <input
+        id="resume"
+        type="file"
+        accept=".pdf,.docx"
+        style="position: absolute; left: -9999px; width: 1px; height: 1px"
+      />
+      <fieldset>
+        <legend>Are you legally authorized to work in the United States? *</legend>
+        <label><input type="radio" name="auth" value="yes" required /> Yes</label>
+        <label><input type="radio" name="auth" value="no" /> No</label>
+      </fieldset>
+      <label for="salary">Expected salary</label><input id="salary" name="salary" />
+      <label for="city">Current location</label>
+      <input id="city" role="combobox" aria-autocomplete="list" autocomplete="off" />
+      <ul id="city-list" role="listbox"></ul>
+      <label for="source">How did you hear about us?</label>
+      <select id="source">
+        <option value="">Select…</option>
+        <option>LinkedIn</option>
+        <option>A friend</option>
+        <option>Other</option>
+      </select>
+      <!-- A dropdown drawn by the page, the way react-select does it (Greenhouse): the input stays empty and
+           the pick shows next to it. -->
+      <div class="field">
+        <div id="exp-label">Years of experience</div>
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__placeholder">Select...</div>
+            <input
+              id="exp"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-labelledby="exp-label"
+              aria-controls="exp-menu"
+              autocomplete="off"
+            />
+          </div>
+          <div id="exp-menu" role="listbox"></div>
+        </div>
+      </div>
+      <!-- A button that opens a list (Ashby-style). -->
+      <label id="setup-label">Preferred work setup</label>
+      <button type="button" id="setup" aria-haspopup="listbox" aria-labelledby="setup-label" aria-controls="setup-list">
+        Choose an option
+      </button>
+      <ul id="setup-list" role="listbox"></ul>
+      <label for="why">Why do you want to work at Acme?</label><textarea id="why"></textarea>
+      <label><input type="checkbox" id="consent" required /> I agree to the privacy policy</label>
+      <button type="submit">Submit application</button>
+    </form>
+    <iframe srcdoc="<label for='p'>Portfolio URL</label><input id='p'>" width="400" height="80"></iframe>
+    <textarea name="h-captcha-response" style="display: none"></textarea>
+    <script>
+      // Anti-bot checks as job boards use them, picked with ?captcha=…:
+      //   invisible: hCaptcha loaded but hidden (Lever): never needs anyone
+      //   visible:   a widget on screen from the start, solved by the person after ?solveAfter= ms
+      //   after:     hidden until the form is submitted, then a puzzle; solved after 1.5 s, then the form goes
+      //   never:     on screen and never solved
+      // A location field with suggestions, the way Lever and Ashby do it.
+      const cities = ["Indore, Madhya Pradesh, India", "Indore, Pennsylvania, US", "Pune, Maharashtra, India"];
+      const city = document.getElementById("city");
+      const list = document.getElementById("city-list");
+      city.addEventListener("input", () => {
+        const typed = city.value.trim().toLowerCase();
+        list.innerHTML = "";
+        for (const name of cities.filter((c) => typed && c.toLowerCase().includes(typed))) {
+          const item = document.createElement("li");
+          item.setAttribute("role", "option");
+          item.textContent = name;
+          item.addEventListener("click", () => {
+            city.value = name;
+            list.innerHTML = "";
+          });
+          list.append(item);
+        }
+      });
+      // The page-drawn dropdowns: their lists only exist while they're open.
+      const menu = (list, options, onPick) => {
+        list.innerHTML = "";
+        for (const name of options) {
+          const item = document.createElement("div");
+          item.setAttribute("role", "option");
+          item.textContent = name;
+          item.addEventListener("click", () => {
+            list.innerHTML = "";
+            onPick(name);
+          });
+          list.append(item);
+        }
+      };
+      const years = ["0-2 years", "3-5 years", "6-10 years", "More than 10 years"];
+      const exp = document.getElementById("exp");
+      const expMenu = document.getElementById("exp-menu");
+      const pickYears = (name) => {
+        exp.value = "";
+        const shown = exp.parentElement.querySelector(".select__placeholder, .select__single-value");
+        shown.className = "select__single-value";
+        shown.textContent = name;
+      };
+      exp.addEventListener("focus", () => setTimeout(() => menu(expMenu, years, pickYears), 200));
+      exp.addEventListener("input", () =>
+        menu(
+          expMenu,
+          years.filter((y) => y.toLowerCase().includes(exp.value.toLowerCase())),
+          pickYears,
+        ),
+      );
+      const setup = document.getElementById("setup");
+      setup.addEventListener("click", () =>
+        menu(
+          document.getElementById("setup-list"),
+          ["Remote", "Hybrid", "On-site"],
+          (name) => (setup.textContent = name),
+        ),
+      );
+      const params = new URLSearchParams(location.search);
+      const mode = params.get("captcha");
+      const token = document.querySelector("[name=h-captcha-response]");
+      const frame = document.createElement("iframe");
+      frame.src = "/hcaptcha.html#frame=challenge";
+      frame.width = "300";
+      frame.height = "150";
+      const show = () => (frame.style.visibility = "visible");
+      const solve = () => {
+        token.value = "solved-token";
+        frame.remove();
+      };
+      if (mode) {
+        frame.style.visibility = mode === "visible" || mode === "never" ? "visible" : "hidden";
+        document.body.append(frame);
+      }
+      if (mode === "visible") setTimeout(solve, Number(params.get("solveAfter") ?? 1500));
+      const thank = () => {
+        document.title = "Thank you";
+        document.body.innerHTML = "<h1>Thank you for applying!</h1><p>We received your application.</p>";
+      };
+      document.getElementById("application").addEventListener("submit", (event) => {
+        event.preventDefault();
+        // An invisible check passes on its own for most people, as on real job boards.
+        if (mode === "invisible") solve();
+        if (mode && !token.value) {
+          if (mode === "after") {
+            show();
+            setTimeout(() => {
+              solve();
+              thank();
+            }, 1500);
+          }
+          return;
+        }
+        // ?reset=1: some sites just empty the form once they've received it, with no message.
+        if (params.get("reset")) {
+          document.getElementById("application").reset();
+          return;
+        }
+        thank();
+      });
+    </script>
+  </body>
+</html>

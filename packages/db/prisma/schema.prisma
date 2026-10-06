@@ -1,0 +1,612 @@
+// DoStack database schema. Domain models are introduced phase by phase;
+// see IMPLEMENTATION_SPEC.md §5 and §14.
+//
+// Auth tables (User, Session, Account, Verification, DeviceCode) follow the
+// Better Auth core + device-authorization plugin schema exactly; field names
+// must not be renamed without matching Better Auth `fields` mappings.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── Auth (owned by Better Auth) ────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions          Session[]
+  accounts          Account[]
+  deviceCodes       DeviceCode[]
+  memberships       WorkspaceMember[]
+  ownedWorkspaces   Workspace[]       @relation("WorkspaceOwner")
+  agents            Agent[]
+  agentVersions     AgentVersion[]
+  runs              Run[]
+  resolvedApprovals ApprovalRequest[]
+  integrations      Integration[]
+  auditLogs         AuditLog[]
+  runners           Runner[]
+  memories          AgentMemory[]
+  runMessages       RunMessage[]
+  resume            Resume?
+  jobApplications   JobApplication[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId             String
+  providerId            String
+  userId                String    @db.Uuid
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verifications")
+}
+
+/// RFC 8628 device authorization codes used by `dostack auth login`.
+model DeviceCode {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceCode      String    @unique
+  userCode        String    @unique
+  userId          String?   @db.Uuid
+  user            User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt       DateTime
+  status          String
+  lastPolledAt    DateTime?
+  pollingInterval Int?
+  clientId        String?
+  scope           String?
+
+  @@index([expiresAt])
+  @@map("device_codes")
+}
+
+// ─── Tenancy (owned by DoStack) ─────────────────────────────────────────────
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model Workspace {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name               String
+  slug               String   @unique
+  ownerId            String   @db.Uuid
+  owner              User     @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  /// Owner's choice: agents may run Mac scripts (run_applescript) without asking first (ADR 0008).
+  autoApproveScripts Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  members         WorkspaceMember[]
+  agents          Agent[]
+  runs            Run[]
+  integrations    Integration[]
+  auditLog        AuditLog[]
+  runners         Runner[]
+  jobApplications JobApplication[]
+  runnerActions   RunnerAction[]
+  memories        AgentMemory[]
+
+  @@index([ownerId])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  workspaceId String        @db.Uuid
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String        @db.Uuid
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now())
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_members")
+}
+
+// ─── Agents (Phase 2) ───────────────────────────────────────────────────────
+
+enum AgentStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// A reusable agent: a name and a description of its job (ADR 0005). Each
+/// description change appends an AgentVersion so runs can record exactly
+/// what the agent was asked to be.
+model Agent {
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId    String      @db.Uuid
+  workspace      Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String
+  /// Lower-cased name for case-insensitive A→Z sorting; written with every name change.
+  sortName       String
+  description    String
+  currentVersion Int         @default(1)
+  status         AgentStatus @default(ACTIVE)
+  createdById    String?     @db.Uuid
+  createdBy      User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  archivedAt     DateTime?
+
+  versions AgentVersion[]
+  runs     Run[]
+  memories AgentMemory[]
+
+  @@index([workspaceId, status, updatedAt(sort: Desc), id])
+  @@index([workspaceId, status, createdAt(sort: Desc), id])
+  @@index([workspaceId, status, sortName, id])
+  @@map("agents")
+}
+
+/// Immutable snapshot of an agent's description.
+model AgentVersion {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  agentId     String   @db.Uuid
+  agent       Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  version     Int
+  description String
+  createdById String?  @db.Uuid
+  createdBy   User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@unique([agentId, version])
+  @@map("agent_versions")
+}
+
+// ─── Runs (Phase 3+) ────────────────────────────────────────────────────────
+
+enum RunStatus {
+  QUEUED
+  PLANNING
+  RUNNING
+  WAITING_FOR_APPROVAL
+  SUCCEEDED
+  FAILED
+  CANCEL_REQUESTED
+  CANCELLED
+  TIMED_OUT
+}
+
+enum TaskStatus {
+  PENDING
+  READY
+  RUNNING
+  WAITING_FOR_APPROVAL
+  SUCCEEDED
+  FAILED
+  SKIPPED
+  CANCELLED
+  TIMED_OUT
+}
+
+/// Built-in ways an agent can act (ADR 0005). Chosen per task at run time.
+enum Capability {
+  GENERAL
+  DESKTOP
+  GITHUB
+  CLAUDE_CODE
+  CALENDAR
+  EMAIL
+  BROWSER
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// One execution of an agent against an objective. Records the agent version it ran.
+model Run {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId       String           @db.Uuid
+  workspace         Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agentId           String           @db.Uuid
+  agent             Agent            @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  agentVersion      Int
+  objective         String
+  status            RunStatus        @default(QUEUED)
+  /// Client-supplied key; a repeated create with the same key returns the same run.
+  idempotencyKey    String?
+  createdById       String?          @db.Uuid
+  createdBy         User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  /// Final answer or summary shown to the user.
+  summary           String?
+  /// Short, safe failure reason (never raw provider errors).
+  errorSummary      String?
+  /// Token counts per provider, e.g. { openai: { input, output }, typesafe: { input, output } }.
+  usage             Json             @default("{}")
+  /// Next RunEvent sequence number; incremented atomically when events are written.
+  nextSequence      Int              @default(1)
+  deadlineAt        DateTime?
+  /// Active-time budget left while the run is paused for approval (deadlineAt is null then).
+  remainingMs       Int?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  /// When the worker finished learning from this run (internal memory, ADR 0010).
+  memoryProcessedAt DateTime?
+  /// How the objective was given. Spoken objectives may contain misheard words (ADR 0010).
+  inputSource       RunMessageSource @default(TYPED)
+  /// Nobody named an agent (the voice hotkey): the worker lets jev pick the best fit before planning. The
+  /// agent it was created with is the person's most recent one, kept if jev isn't sure.
+  pickAgent         Boolean          @default(false)
+  /// The finished run this one continues (e.g. answering its question by voice).
+  previousRunId     String?          @db.Uuid
+  previousRun       Run?             @relation("RunFollowUps", fields: [previousRunId], references: [id], onDelete: SetNull)
+  followUps         Run[]            @relation("RunFollowUps")
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  tasks         Task[]
+  events        RunEvent[]
+  approvals     ApprovalRequest[]
+  runnerActions RunnerAction[]
+  messages      RunMessage[]
+  memories      AgentMemory[]
+
+  @@unique([workspaceId, idempotencyKey])
+  @@index([workspaceId, createdAt(sort: Desc), id])
+  @@index([workspaceId, status])
+  @@index([agentId, createdAt(sort: Desc)])
+  @@index([workspaceId, createdById, finishedAt(sort: Desc)])
+  @@map("runs")
+}
+
+/// A unit of work inside a run. Tasks form a DAG through `dependsOn` (task ids).
+model Task {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId      String     @db.Uuid
+  run        Run        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// Planner-assigned key, unique within the run (e.g. "t1").
+  key        String
+  position   Int
+  title      String
+  objective  String
+  capability Capability
+  status     TaskStatus @default(PENDING)
+  dependsOn  String[]   @db.Uuid
+  attempt    Int        @default(0)
+  /// Resumable executor state (the model transcript and pending tool calls).
+  state      Json       @default("{}")
+  output     String?
+  error      String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  events    RunEvent[]
+  approvals ApprovalRequest[]
+
+  @@unique([runId, key])
+  @@index([runId, position])
+  @@map("tasks")
+}
+
+/// Append-only, per-run ordered log. Payloads never contain secrets.
+model RunEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String   @db.Uuid
+  runId       String   @db.Uuid
+  run         Run      @relation(fields: [runId], references: [id], onDelete: Cascade)
+  taskId      String?  @db.Uuid
+  task        Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  sequence    Int
+  type        String
+  payload     Json     @default("{}")
+  createdAt   DateTime @default(now())
+
+  @@unique([runId, sequence])
+  @@map("run_events")
+}
+
+/// A person must approve an outward action before the run continues.
+model ApprovalRequest {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId  String         @db.Uuid
+  runId        String         @db.Uuid
+  run          Run            @relation(fields: [runId], references: [id], onDelete: Cascade)
+  taskId       String?        @db.Uuid
+  task         Task?          @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  /// The model's tool call this approval gates.
+  toolCallId   String
+  action       String
+  summary      String
+  /// Exactly what will be done (e.g. the script or comment text), shown to the approver.
+  details      Json           @default("{}")
+  status       ApprovalStatus @default(PENDING)
+  requestedAt  DateTime       @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?        @db.Uuid
+  resolvedBy   User?          @relation(fields: [resolvedById], references: [id], onDelete: SetNull)
+  note         String?
+
+  @@unique([runId, toolCallId])
+  @@index([workspaceId, status, requestedAt(sort: Desc)])
+  @@map("approval_requests")
+}
+
+enum RunMessageSource {
+  TYPED
+  VOICE
+}
+
+/// Something a person told a run while it was going (an interrupt, ADR 0010). The worker hands it to
+/// every running step at its next turn; `deliveredAt` is set once a step has received it, and a run
+/// never finishes while a message is undelivered.
+model RunMessage {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String           @db.Uuid
+  runId       String           @db.Uuid
+  run         Run              @relation(fields: [runId], references: [id], onDelete: Cascade)
+  authorId    String?          @db.Uuid
+  author      User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  text        String
+  source      RunMessageSource @default(TYPED)
+  deliveredAt DateTime?
+  createdAt   DateTime         @default(now())
+
+  @@index([runId, createdAt])
+  @@map("run_messages")
+}
+
+// ─── Memory (ADR 0010) ──────────────────────────────────────────────────────
+
+enum MemoryKind {
+  /// Likes, favourites, and how they want things done ("favourite song is Galat Karam").
+  PREFERENCE
+  /// Facts about the person (people, places, accounts they use).
+  FACT
+  /// Standing instructions ("always open links in Chrome").
+  INSTRUCTION
+}
+
+/// What agents remember about one person in one workspace. Internal only: never returned by the API
+/// or shown in the app. Learned by the worker after runs; recalled into the agent's instructions.
+model AgentMemory {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId    String     @db.Uuid
+  workspace      Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId         String     @db.Uuid
+  user           User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The agent whose run taught this (recall is per person, across agents).
+  agentId        String?    @db.Uuid
+  agent          Agent?     @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  sourceRunId    String?    @db.Uuid
+  sourceRun      Run?       @relation(fields: [sourceRunId], references: [id], onDelete: SetNull)
+  kind           MemoryKind
+  /// Short lower-case key used to merge updates ("favourite song").
+  subject        String
+  /// One self-contained sentence ("The user's favourite song is “Galat Karam”.").
+  content        String
+  /// Embedding of `content` for relevance ranking; empty when embeddings are unavailable.
+  embedding      Float[]
+  embeddingModel String?
+  useCount       Int        @default(0)
+  lastUsedAt     DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@unique([workspaceId, userId, subject])
+  @@index([workspaceId, userId, updatedAt(sort: Desc)])
+  @@map("agent_memories")
+}
+
+// ─── Integrations, audit, email (Phase 6) ───────────────────────────────────
+
+enum IntegrationProvider {
+  GITHUB
+  GOOGLE_CALENDAR
+  GMAIL
+}
+
+enum IntegrationStatus {
+  CONNECTED
+  INVALID
+}
+
+/// A workspace's connection to an external service. Tokens are encrypted at rest (AES-256-GCM).
+model Integration {
+  id             String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId    String              @db.Uuid
+  workspace      Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider       IntegrationProvider
+  encryptedToken String
+  /// Last characters of the token, so people can tell which one is stored.
+  tokenHint      String
+  accountLogin   String
+  status         IntegrationStatus   @default(CONNECTED)
+  connectedById  String?             @db.Uuid
+  connectedBy    User?               @relation(fields: [connectedById], references: [id], onDelete: SetNull)
+  lastCheckedAt  DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  @@unique([workspaceId, provider])
+  @@map("integrations")
+}
+
+/// Who did what in a workspace. Never contains secrets.
+model AuditLog {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String    @db.Uuid
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  actorId     String?   @db.Uuid
+  actor       User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action      String
+  targetType  String
+  targetId    String?
+  metadata    Json      @default("{}")
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt(sort: Desc), id])
+  @@map("audit_log")
+}
+
+/// Development mailbox: outgoing email is stored here instead of sent (MAIL_TRANSPORT=dev).
+model DevEmail {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  to        String
+  subject   String
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt(sort: Desc)])
+  @@map("dev_emails")
+}
+
+// ─── Local runners (Phase 7) ────────────────────────────────────────────────
+
+/// A process on someone's machine that performs local work (desktop, Claude
+/// Code) for one workspace. It connects outbound with its own scoped token.
+model Runner {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId  String    @db.Uuid
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name         String
+  /// SHA-256 of the runner token; the token itself is shown once at registration.
+  tokenHash    String    @unique
+  createdById  String?   @db.Uuid
+  createdBy    User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  /// Capabilities the runner reported in its last heartbeat (e.g. DESKTOP, CLAUDE_CODE).
+  capabilities String[]
+  platform     String?
+  version      String?
+  lastSeenAt   DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  actions RunnerAction[]
+
+  @@index([workspaceId, revokedAt])
+  @@map("runners")
+}
+
+enum RunnerActionStatus {
+  PENDING
+  CLAIMED
+  SUCCEEDED
+  FAILED
+  EXPIRED
+}
+
+/// One tool call the worker hands to a runner. Created only after any required approval.
+model RunnerAction {
+  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspaceId String             @db.Uuid
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  runId       String             @db.Uuid
+  run         Run                @relation(fields: [runId], references: [id], onDelete: Cascade)
+  taskId      String?            @db.Uuid
+  capability  String
+  tool        String
+  args        Json
+  status      RunnerActionStatus @default(PENDING)
+  runnerId    String?            @db.Uuid
+  runner      Runner?            @relation(fields: [runnerId], references: [id], onDelete: SetNull)
+  output      String?
+  error       String?
+  claimedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime           @default(now())
+
+  @@index([workspaceId, status, createdAt])
+  @@map("runner_actions")
+}
+
+/// A person's resume (ADR 0014), used by browser agents to fill in job applications. One per person.
+/// The file and the text read from it are encrypted with ENCRYPTION_KEY; neither leaves the API or worker
+/// except to the person themselves (text preview) and to the browser that attaches it to a form.
+model Resume {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String   @unique @db.Uuid
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileName      String
+  contentType   String
+  size          Int
+  /// The file, base64-encoded, then encrypted.
+  encryptedFile String
+  encryptedText String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("resumes")
+}
+
+/// A job application an agent sent for a person (ADR 0014), so later runs don't apply to the same job again.
+model JobApplication {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @db.Uuid
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String    @db.Uuid
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  runId       String?   @db.Uuid
+  company     String
+  role        String
+  url         String
+  /// The posting without its query, "/apply" or "/application": how a repeat is recognized.
+  jobKey      String
+  /// SUBMITTED, or WAITING_FOR_CHECK when a human check was still waiting for the person.
+  status      String
+  createdAt   DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, jobKey])
+  @@map("job_applications")
+}

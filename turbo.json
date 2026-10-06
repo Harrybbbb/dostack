@@ -1,0 +1,44 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "globalDependencies": [".env"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "env": ["API_INTERNAL_URL"]
+    },
+    "lint": {
+      "dependsOn": ["^build"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"]
+    },
+    "test": {
+      "dependsOn": ["^build"]
+    },
+    "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true
+    },
+    "test:integration": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "env": [
+        "AGENTOS_INTEGRATION",
+        "DATABASE_URL",
+        "TEST_DATABASE_URL",
+        "WORKER_TEST_DATABASE_URL",
+        "REDIS_URL",
+        "BETTER_AUTH_SECRET",
+        "ENCRYPTION_KEY"
+      ]
+    },
+    "@agentos/db#dev": {
+      "dependsOn": ["@agentos/db#build"],
+      "cache": false,
+      "persistent": true
+    }
+  }
+}

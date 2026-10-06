@@ -1,0 +1,66 @@
+[project]
+name = "agentos-cli"
+version = "0.0.0"
+description = "Command-line client for the DoStack API."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "typer>=0.19",
+  "httpx>=0.28",
+  "rich>=14.0",
+  "pydantic>=2.11",
+  "keyring>=25.6",
+  "sounddevice>=0.5",
+  "websockets>=15.0",
+  "pyobjc-framework-cocoa>=11 ; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+dostack = "agentos_cli.main:app"
+
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.55",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.4",
+  "ruff>=0.13",
+  "mypy>=1.18",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentos_cli"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "RUF", "SIM"]
+ignore = ["B008"] # Typer declares options as default-argument calls.
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "RUF001"] # asserts, fake tokens and UI text are expected in tests
+"src/agentos_cli/tui/**" = ["RUF001"] # arrows, checks and dashes are deliberate UI glyphs
+"src/agentos_cli/hotkey/**" = ["RUF001"] # key glyphs and typographic quotes are deliberate UI text
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+# PyObjC (the Mac voice panel) ships without type information.
+module = ["AppKit", "Foundation", "objc", "PyObjCTools", "PyObjCTools.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

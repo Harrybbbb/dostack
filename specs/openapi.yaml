@@ -1,0 +1,1513 @@
+openapi: 3.1.0
+info:
+  title: DoStack API
+  version: 0.1.0
+  description: |
+    Canonical cross-language contract for the DoStack API. The TypeScript
+    schemas in `packages/contracts` and the Python models in
+    `cli/src/agentos_cli/api/models.py` mirror this file; change all three
+    together until client generation is introduced.
+
+    All routes are served under `/v1`. Every error response from DoStack
+    routes uses the `ApiError` envelope. Every response carries an
+    `x-request-id` header; a well-formed inbound `x-request-id`
+    (`[A-Za-z0-9._-]{1,128}`) is echoed back.
+
+    **Authentication.** Every route requires a session unless marked
+    otherwise: the web app sends an httpOnly session cookie (via its
+    same-origin `/v1` proxy); the CLI sends `Authorization: Bearer <token>`
+    obtained through device authorization. Cookie-authenticated
+    state-changing requests must carry `Origin` equal to the web app's
+    origin (403 `INVALID_ORIGIN` otherwise).
+
+    **Tenancy.** Workspace-scoped routes return 404 `WORKSPACE_NOT_FOUND`
+    for workspaces the caller is not a member of, indistinguishable from
+    missing ones. Members lacking a required role get 403 `INSUFFICIENT_ROLE`.
+
+    **Pagination.** List endpoints take `limit` (1–100, default 50) and an
+    opaque `cursor`, and return `{ items, nextCursor }` (null on the last page).
+
+    **Auth routes** under `/v1/auth/*` are served by Better Auth and use its
+    error shapes (`{ code, message }`, or RFC 8628 `{ error,
+    error_description }` for device endpoints). The spec's
+    `/v1/auth/cli/device/start|poll` map to `/v1/auth/device/code` and
+    `/v1/auth/device/token`; logout is `/v1/auth/sign-out`. Sessions renew
+    on use, so there is no separate refresh endpoint.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      summary: Readiness check
+      description: |
+        Checks PostgreSQL, Redis, and worker heartbeats. Each dependency check
+        times out after 2 seconds. `degraded` (no live worker) still returns 200
+        because the API can serve requests; `down` returns 503.
+      tags: [system]
+      security: []
+      responses:
+        "200":
+          description: The API is ready (`ok` or `degraded`).
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+        "503":
+          description: A required dependency (database or Redis) is unavailable. The body is still a HealthResponse.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+  /v1/health/live:
+    get:
+      operationId: getLiveness
+      summary: Liveness check
+      description: Returns 200 while the process serves HTTP. Never touches dependencies.
+      tags: [system]
+      security: []
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: The authenticated user
+      tags: [account]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/me/sessions:
+    get:
+      operationId: listMySessions
+      summary: Active sessions (browsers and CLI logins), newest first
+      description: Session tokens are never returned; sessions are revoked by id.
+      tags: [account]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/SessionPage" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/me/resume:
+    get:
+      operationId: getMyResume
+      summary: Your resume (ADR 0014), or null when you haven't uploaded one
+      description: Only a text preview is returned, never the file.
+      tags: [account]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/ResumeState" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      operationId: uploadMyResume
+      summary: Upload or replace your resume
+      description: >-
+        A PDF, Word (.docx) or text file of at most 5 MB, base64-encoded. Its text is read on upload, so a file
+        without readable text (a scan) is refused with 422 RESUME_UNREADABLE. File and text are stored encrypted.
+        Every pending resume request of runs you started is approved, so those runs continue (`resumedRuns`).
+      tags: [account]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UploadResumeRequest" } } }
+      responses:
+        "200":
+          { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/Resume" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeMyResume
+      summary: Delete your resume
+      tags: [account]
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/me/sessions/{sessionId}:
+    delete:
+      operationId: revokeMySession
+      summary: Revoke one of your sessions
+      description: Takes effect on the session's next request. Another user's session id returns 404.
+      tags: [account]
+      parameters: [{ name: sessionId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces:
+    get:
+      operationId: listWorkspaces
+      summary: Workspaces the caller belongs to, with the caller's role
+      tags: [workspaces]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/WorkspacePage" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createWorkspace
+      summary: Create a workspace; the caller becomes OWNER
+      description: Without `slug`, one is derived from the name (with a random suffix if taken). An explicit slug that is taken returns 409 `SLUG_TAKEN`.
+      tags: [workspaces]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CreateWorkspaceRequest" } } }
+      responses:
+        "201":
+          {
+            description: Created,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } },
+          }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: getWorkspace
+      summary: A workspace the caller belongs to
+      tags: [workspaces]
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateWorkspace
+      summary: "Owner-only settings: whether agents may run Mac scripts without asking (audited)"
+      tags: [workspaces]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [autoApproveScripts]
+              properties: { autoApproveScripts: { type: boolean } }
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Workspace" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/members:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: listMembers
+      summary: Members of a workspace (any member may list)
+      tags: [workspaces]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/MemberPage" } } }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: addMember
+      summary: Add an existing account (OWNER or ADMIN; only OWNER may add ADMINs)
+      tags: [workspaces]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AddMemberRequest" } } }
+      responses:
+        "201":
+          { description: Added, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          {
+            description: Already a member (`ALREADY_MEMBER`),
+            content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } },
+          }
+        "422":
+          {
+            description: Invalid input or no account with that email (`USER_NOT_FOUND`),
+            content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } },
+          }
+  /v1/workspaces/{workspaceId}/members/{userId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: updateMember
+      summary: Change a member's role (OWNER only; the owner's role cannot change)
+      tags: [workspaces]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UpdateMemberRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Member" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeMember
+      summary: Remove a member, or leave when `userId` is the caller
+      description: Owners remove anyone but themselves; admins remove members; anyone but the owner may leave.
+      tags: [workspaces]
+      responses:
+        "204": { description: Removed }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/agents:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: listAgents
+      summary: Agent definitions in a workspace (any member)
+      description: |
+        Filter with `status` (default `ACTIVE`) and `q` (case-insensitive name
+        substring). `sort=updated|created` is newest first, `sort=name` is A→Z
+        (case-insensitive). Cursors are tied to the sort they came from; using
+        one with another sort returns 400 `INVALID_CURSOR`.
+      tags: [agents]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { name: q, in: query, schema: { type: string, maxLength: 80 } }
+        - { name: status, in: query, schema: { type: string, enum: [ACTIVE, ARCHIVED, ALL], default: ACTIVE } }
+        - { name: sort, in: query, schema: { type: string, enum: [updated, created, name], default: updated } }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/AgentPage" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAgent
+      summary: Create an agent from a name and description (any member); the description becomes version 1
+      tags: [agents]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CreateAgentRequest" } } }
+      responses:
+        "201":
+          { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422":
+          {
+            description: "Invalid input (`VALIDATION_FAILED`); `error.details` lists `{ path, message }` per field.",
+            content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } },
+          }
+  /v1/workspaces/{workspaceId}/agents/{agentId}:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/AgentId" }]
+    get:
+      operationId: getAgent
+      summary: An agent
+      tags: [agents]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateAgent
+      summary: Edit an agent (its creator, ADMIN, or OWNER)
+      description: |
+        Partial update. Changing `description` creates a new version;
+        renaming does not. With `expectedVersion`, a newer saved version
+        returns 409 `VERSION_CONFLICT`. Archived agents return 409
+        `AGENT_ARCHIVED`.
+      tags: [agents]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UpdateAgentRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: archiveAgent
+      summary: Archive an agent (soft delete; idempotent; its creator, ADMIN, or OWNER)
+      tags: [agents]
+      responses:
+        "200":
+          { description: Archived, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/agents/{agentId}/restore:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/AgentId" }]
+    post:
+      operationId: restoreAgent
+      summary: Restore an archived agent (idempotent; its creator, ADMIN, or OWNER)
+      tags: [agents]
+      responses:
+        "200":
+          { description: Restored, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/agents/{agentId}/duplicate:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/AgentId" }]
+    post:
+      operationId: duplicateAgent
+      summary: Copy an agent into a new agent owned by the caller (any member)
+      tags: [agents]
+      requestBody:
+        required: false
+        content:
+          {
+            application/json:
+              {
+                schema:
+                  {
+                    type: object,
+                    additionalProperties: false,
+                    properties: { name: { type: string, minLength: 1, maxLength: 80 } },
+                  },
+              },
+          }
+      responses:
+        "201":
+          { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/agents/{agentId}/versions:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/AgentId" }]
+    get:
+      operationId: listAgentVersions
+      summary: Description history, newest first
+      tags: [agents]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/AgentVersionPage" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/agents/{agentId}/runs:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/AgentId" }]
+    post:
+      operationId: createRun
+      summary: Start a run of an active agent (any member)
+      description: |
+        Records the agent's current version and queues the run for a worker.
+        With `idempotencyKey`, repeating the request returns the original run
+        with 200 instead of starting another. Archived agents return 409
+        `AGENT_ARCHIVED`.
+      tags: [runs]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CreateRunRequest" } } }
+      responses:
+        "201": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "200":
+          {
+            description: Existing run for this idempotency key,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } },
+          }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    post:
+      operationId: createUnaddressedRun
+      summary: Start a run for a request that names no agent (any member)
+      description: |
+        For the voice hotkey (ADR 0016). The run starts with the caller's most
+        recent agent; with more than one active agent, the worker hands it to
+        the best fit before planning and adds a `run.agent` event. 409
+        `NO_AGENTS` when the workspace has no active agent. Idempotent like
+        `createRun`.
+      tags: [runs]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CreateRunRequest" } } }
+      responses:
+        "201": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "200":
+          {
+            description: Existing run for this idempotency key,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } },
+          }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listRuns
+      summary: Runs in the workspace, newest first (any member)
+      tags: [runs]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - name: status
+          in: query
+          description: "`ACTIVE` = queued, planning, running, waiting for approval, or cancelling."
+          schema:
+            type: string
+            enum:
+              [
+                ALL,
+                ACTIVE,
+                QUEUED,
+                PLANNING,
+                RUNNING,
+                WAITING_FOR_APPROVAL,
+                SUCCEEDED,
+                FAILED,
+                CANCEL_REQUESTED,
+                CANCELLED,
+                TIMED_OUT,
+              ]
+            default: ALL
+        - { name: agentId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RunPage" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    get:
+      operationId: getRun
+      summary: A run
+      tags: [runs]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}/tasks:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    get:
+      operationId: listRunTasks
+      summary: The run's steps in plan order
+      tags: [runs]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                {
+                  type: object,
+                  required: [items],
+                  properties: { items: { type: array, items: { $ref: "#/components/schemas/Task" } } },
+                }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}/events:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    get:
+      operationId: listRunEvents
+      summary: Events after a sequence number, oldest first
+      tags: [runs]
+      parameters:
+        - { name: afterSequence, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RunEventList" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}/stream:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    get:
+      operationId: streamRunEvents
+      summary: Server-sent events for a run
+      description: |
+        Replays events after `afterSequence` (or the `Last-Event-ID` header on
+        reconnect), then streams new ones as `event: run-event` messages whose
+        `id` is the sequence and `data` a `RunEvent`. Sends `event: end` once
+        the run has finished and every event was delivered. Comment lines
+        (`: ping`) are heartbeats every 15 seconds.
+      tags: [runs]
+      parameters: [{ name: afterSequence, in: query, schema: { type: integer, minimum: 0, default: 0 } }]
+      responses:
+        "200": { description: Event stream, content: { text/event-stream: { schema: { type: string } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}/cancel:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    post:
+      operationId: cancelRun
+      summary: Cancel a run (its starter, ADMIN, or OWNER)
+      description: Queued or waiting runs become CANCELLED immediately; executing runs become CANCEL_REQUESTED and stop at the next step. Finished runs return 409 `RUN_FINISHED`.
+      tags: [runs]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/runs/{runId}/messages:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/RunId" }]
+    post:
+      operationId: sendRunMessage
+      summary: Interrupt a run with new instructions (its starter, ADMIN, or OWNER)
+      description: >-
+        The worker cuts its current model turn short and hands the message to every running step; a run never
+        finishes with a message unread (one that arrives as it wraps up becomes a follow-up step). Pending
+        approvals are withdrawn (CANCELLED), and a run waiting on them resumes. Appears in the run's events as
+        `user.message`. Finished runs return 409 `RUN_FINISHED`, stopping ones 409 `RUN_STOPPING`; 60 per
+        person per minute (429 `RATE_LIMITED`).
+      tags: [runs]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SendRunMessageRequest" } } }
+      responses:
+        "201":
+          description: Sent
+          content: { application/json: { schema: { $ref: "#/components/schemas/SentRunMessage" } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/voice:
+    get:
+      operationId: voiceStatus
+      summary: Whether voice commands are available on this server
+      tags: [voice]
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/VoiceStatus" } } } }
+  /v1/voice/listen:
+    get:
+      operationId: voiceListen
+      summary: Voice commands (WebSocket upgrade)
+      description: >-
+        Upgrade to a WebSocket, then send binary frames of 16 kHz mono signed 16-bit little-endian PCM (about
+        100 ms each, at most 64 KB). The server transcribes as audio arrives and sends JSON text frames
+        (`VoiceServerMessage`): `ready`, `speech_started`, `transcript` {text, isFinal, speechFinal},
+        `utterance_end`, and `error` {message} before closing. Send `{"type":"stop"}` to flush the last words; the
+        server then closes. Same session rules as other routes; a cookie-authenticated upgrade must carry the web
+        app's `Origin`. Plain HTTP responses: 401 without a session, 403 for another origin, 429 past 20 connects
+        per minute or 2 open sessions per person, 503 when voice isn't configured. Sessions end after
+        `VOICE_MAX_SESSION_SECONDS` or 60 s without audio. Recognition happens on the server; no provider details
+        are sent to clients.
+      tags: [voice]
+      responses:
+        "101": { description: Switching to the WebSocket protocol }
+        "401": { description: No session }
+        "403": { description: Origin not allowed }
+        "429": { description: Too many voice sessions }
+        "503": { description: Voice isn't configured }
+  /v1/workspaces/{workspaceId}/approvals:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: listApprovals
+      summary: Approval requests, newest first (any member)
+      tags: [approvals]
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - {
+            name: status,
+            in: query,
+            schema: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, ALL], default: PENDING },
+          }
+        - { name: runId, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalPage" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/approvals/{approvalId}/approve:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/ApprovalId" }]
+    post:
+      operationId: approveApproval
+      summary: Approve an action (the run's starter, ADMIN, or OWNER); the run resumes when nothing else is pending
+      tags: [approvals]
+      requestBody:
+        {
+          required: false,
+          content: { application/json: { schema: { $ref: "#/components/schemas/ResolveApprovalRequest" } } },
+        }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Approval" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/approvals/{approvalId}/reject:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }, { $ref: "#/components/parameters/ApprovalId" }]
+    post:
+      operationId: rejectApproval
+      summary: Reject an action; the agent is told and won't retry it
+      tags: [approvals]
+      requestBody:
+        {
+          required: false,
+          content: { application/json: { schema: { $ref: "#/components/schemas/ResolveApprovalRequest" } } },
+        }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Approval" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/runtime:
+    get:
+      operationId: getRuntime
+      summary: What the live workers can do (providers configured and accepted, capabilities usable), from their heartbeats
+      tags: [platform]
+      responses:
+        "200":
+          {
+            description: OK,
+            content: { application/json: { schema: { $ref: "#/components/schemas/RuntimeSummary" } } },
+          }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/workspaces/{workspaceId}/integrations:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: listIntegrations
+      summary: Connected services (any member). Tokens are never returned.
+      tags: [integrations]
+      responses:
+        "200":
+          description: OK
+          content:
+            {
+              application/json:
+                {
+                  schema:
+                    {
+                      type: object,
+                      required: [items],
+                      properties: { items: { type: array, items: { $ref: "#/components/schemas/Integration" } } },
+                    },
+                },
+            }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/integrations/github:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    put:
+      operationId: connectGitHub
+      summary: Connect or replace the GitHub token (OWNER or ADMIN). Verified with GitHub, stored encrypted.
+      tags: [integrations]
+      requestBody:
+        required: true
+        content:
+          {
+            application/json:
+              {
+                schema:
+                  {
+                    type: object,
+                    additionalProperties: false,
+                    required: [token],
+                    properties: { token: { type: string, minLength: 20, maxLength: 255 } },
+                  },
+              },
+          }
+      responses:
+        "200":
+          {
+            description: Connected,
+            content: { application/json: { schema: { $ref: "#/components/schemas/Integration" } } },
+          }
+        "403": { $ref: "#/components/responses/Error" }
+        "422":
+          {
+            description: "Invalid input or GitHub rejected the token (`GITHUB_TOKEN_REJECTED`).",
+            content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } },
+          }
+    delete:
+      operationId: disconnectGitHub
+      summary: Delete the stored GitHub token (OWNER or ADMIN)
+      tags: [integrations]
+      responses:
+        "204": { description: Disconnected }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/integrations/github/check:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    post:
+      operationId: checkGitHub
+      summary: Re-verify the stored token with GitHub (OWNER or ADMIN)
+      tags: [integrations]
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Integration" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/integrations/{service}/authorize:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { name: service, in: path, required: true, schema: { type: string, enum: [google-calendar, gmail] } }
+    post:
+      operationId: authorizeGoogle
+      summary: Start connecting Google Calendar or Gmail; returns Google's consent page (OWNER or ADMIN, ADR 0013)
+      tags: [integrations]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, required: [url], properties: { url: { type: string, format: uri } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/integrations/{service}/check:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { name: service, in: path, required: true, schema: { type: string, enum: [google-calendar, gmail] } }
+    post:
+      operationId: checkGoogle
+      summary: Re-check a Google connection by refreshing its access (OWNER or ADMIN)
+      tags: [integrations]
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Integration" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{workspaceId}/integrations/{service}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+      - { name: service, in: path, required: true, schema: { type: string, enum: [google-calendar, gmail] } }
+    delete:
+      operationId: disconnectGoogle
+      summary: Disconnect Google Calendar or Gmail and revoke DoStack's access at Google (OWNER or ADMIN)
+      tags: [integrations]
+      responses:
+        "204": { description: Disconnected }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/integrations/google/callback:
+    get:
+      operationId: googleCallback
+      summary: >-
+        Where Google sends people back (the OAuth redirect URI: WEB_BASE_URL + this path). Needs the same session
+        that started connecting. Always redirects to the web app with ?google=connected|denied|missing_permissions|expired|failed|not_configured.
+      tags: [integrations]
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "302": { description: Back to the integration's page in the web app }
+  /v1/workspaces/{workspaceId}/audit:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceId" }]
+    get:
+      operationId: listAuditLog
+      summary: Who did what, newest first (OWNER or ADMIN)
+      tags: [platform]
+      parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }]
+      responses:
+        "200":
+          { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuditPage" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/dev/mailbox:
+    get:
+      operationId: devMailbox
+      summary: "Development only: emails stored by MAIL_TRANSPORT=dev (404 otherwise)"
+      tags: [platform]
+      security: []
+      responses:
+        "200":
+          {
+            description: OK,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      {
+                        type: object,
+                        required: [items],
+                        properties:
+                          {
+                            items:
+                              {
+                                type: array,
+                                items:
+                                  {
+                                    type: object,
+                                    required: [id, to, subject, text, createdAt],
+                                    properties:
+                                      {
+                                        id: { type: string, format: uuid },
+                                        to: { type: string },
+                                        subject: { type: string },
+                                        text: { type: string },
+                                        createdAt: { type: string, format: date-time },
+                                      },
+                                  },
+                              },
+                          },
+                      },
+                  },
+              },
+          }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/auth/sign-up/email:
+    post:
+      operationId: signUpEmail
+      summary: Create an account (Better Auth). Also creates a personal workspace.
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10, maxLength: 128 }
+      responses:
+        "200": { description: Signed up and signed in; sets the session cookie. }
+        "422": { description: Invalid input or email already in use. }
+        "429": { description: Rate limited (5/min per client IP). }
+  /v1/auth/sign-in/email:
+    post:
+      operationId: signInEmail
+      summary: Sign in with email and password (Better Auth)
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { description: Signed in; sets the session cookie. }
+        "401": { description: "`INVALID_EMAIL_OR_PASSWORD`" }
+        "429": { description: Rate limited (5/min per client IP). }
+  /v1/auth/sign-out:
+    post:
+      operationId: signOut
+      summary: Revoke the current session (cookie or bearer token)
+      tags: [auth]
+      responses:
+        "200": { description: Signed out. }
+        "403": { description: Cookie request from an untrusted origin. }
+  /v1/auth/device/code:
+    post:
+      operationId: startDeviceAuthorization
+      summary: "Start CLI login (RFC 8628 §3.1). Spec name: /v1/auth/cli/device/start"
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id]
+              properties:
+                client_id: { type: string, const: agentos-cli }
+                scope: { type: string }
+      responses:
+        "200":
+          description: Device and user codes. The user approves at `verification_uri` (the web app's /device page).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_code, user_code, verification_uri, expires_in, interval]
+                properties:
+                  device_code: { type: string }
+                  user_code: { type: string }
+                  verification_uri: { type: string, format: uri }
+                  verification_uri_complete: { type: string, format: uri }
+                  expires_in: { type: integer, description: Seconds (600). }
+                  interval: { type: integer, description: Minimum seconds between polls (5). }
+        "400": { $ref: "#/components/responses/OAuthError" }
+  /v1/auth/device/token:
+    post:
+      operationId: pollDeviceToken
+      summary: "Poll for the CLI token (RFC 8628 §3.4). Spec name: /v1/auth/cli/device/poll"
+      tags: [auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grant_type, device_code, client_id]
+              properties:
+                grant_type: { type: string, const: "urn:ietf:params:oauth:grant-type:device_code" }
+                device_code: { type: string }
+                client_id: { type: string, const: agentos-cli }
+      responses:
+        "200":
+          description: "Approved. `access_token` is a revocable session token for `Authorization: Bearer`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type]
+                properties:
+                  access_token: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  expires_in: { type: integer }
+        "400":
+          description: "`authorization_pending`, `slow_down` (+5s to interval), `access_denied`, `expired_token`, `invalid_grant`."
+          content: { application/json: { schema: { $ref: "#/components/schemas/OAuthError" } } }
+  /v1/auth/device:
+    get:
+      operationId: verifyDeviceCode
+      summary: Look up a user code (web /device page). Binds a pending request to the signed-in user.
+      tags: [auth]
+      parameters: [{ name: user_code, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "`{ user_code, status: pending|approved|denied }`" }
+        "400": { $ref: "#/components/responses/OAuthError" }
+  /v1/auth/device/approve:
+    post:
+      operationId: approveDevice
+      summary: Approve a pending CLI login (web /device page)
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          {
+            application/json:
+              { schema: { type: object, required: [userCode], properties: { userCode: { type: string } } } },
+          }
+      responses:
+        "200": { description: Approved. }
+        "400": { $ref: "#/components/responses/OAuthError" }
+  /v1/auth/device/deny:
+    post:
+      operationId: denyDevice
+      summary: Deny a pending CLI login (web /device page)
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          {
+            application/json:
+              { schema: { type: object, required: [userCode], properties: { userCode: { type: string } } } },
+          }
+      responses:
+        "200": { description: Denied. }
+        "400": { $ref: "#/components/responses/OAuthError" }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      {
+        type: apiKey,
+        in: cookie,
+        name: agentos.session_token,
+        description: "Web app session (`__Secure-` prefixed over HTTPS).",
+      }
+    bearerAuth: { type: http, scheme: bearer, description: CLI session token from device authorization. }
+  parameters:
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: Opaque cursor from `nextCursor`. }
+    WorkspaceId: { name: workspaceId, in: path, required: true, schema: { type: string, format: uuid } }
+    RunId:
+      {
+        name: runId,
+        in: path,
+        required: true,
+        schema: { type: string, format: uuid },
+        description: "Runs outside the workspace return 404 `RUN_NOT_FOUND`.",
+      }
+    ApprovalId:
+      {
+        name: approvalId,
+        in: path,
+        required: true,
+        schema: { type: string, format: uuid },
+        description: "Approvals outside the workspace return 404 `APPROVAL_NOT_FOUND`.",
+      }
+    AgentId:
+      {
+        name: agentId,
+        in: path,
+        required: true,
+        schema: { type: string, format: uuid },
+        description: "Agents outside the workspace (or malformed ids) return 404 `AGENT_NOT_FOUND`.",
+      }
+  responses:
+    Error:
+      description: Error (see `error.code`).
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    Unauthenticated:
+      description: Missing, expired, or revoked session (`UNAUTHENTICATED`).
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    OAuthError:
+      description: RFC 8628 / OAuth error.
+      content: { application/json: { schema: { $ref: "#/components/schemas/OAuthError" } } }
+  headers:
+    RequestId:
+      description: Correlation ID for this request; include it when reporting problems.
+      schema: { type: string }
+  schemas:
+    DependencyCheck:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [up, down] }
+        latencyMs: { type: number, minimum: 0 }
+        error:
+          type: string
+          maxLength: 200
+          description: Coarse, non-sensitive reason (`unreachable` or `timed out`). Never contains connection details.
+    WorkersCheck:
+      type: object
+      required: [status, count]
+      properties:
+        status: { type: string, enum: [up, down] }
+        count: { type: integer, minimum: 0, description: Workers with an unexpired heartbeat. }
+    HealthResponse:
+      type: object
+      required: [status, version, uptimeSeconds, timestamp, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down]
+          description: "`ok`: all up. `degraded`: no live worker. `down`: database or Redis unavailable."
+        version: { type: string }
+        uptimeSeconds: { type: number, minimum: 0 }
+        timestamp: { type: string, format: date-time }
+        checks:
+          type: object
+          required: [database, redis, workers]
+          properties:
+            database: { $ref: "#/components/schemas/DependencyCheck" }
+            redis: { $ref: "#/components/schemas/DependencyCheck" }
+            workers: { $ref: "#/components/schemas/WorkersCheck" }
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code, e.g. NOT_FOUND, FORBIDDEN, VALIDATION_FAILED, INTERNAL_ERROR.
+            message: { type: string }
+            requestId: { type: string }
+            details: {}
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        error_description: { type: string }
+    Me:
+      type: object
+      required: [id, email, displayName, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        createdAt: { type: string, format: date-time }
+    SessionInfo:
+      type: object
+      required: [id, client, userAgent, ipAddress, createdAt, lastActiveAt, expiresAt, current]
+      properties:
+        id: { type: string, format: uuid }
+        client: { type: string, enum: [web, cli, unknown] }
+        userAgent: { type: [string, "null"] }
+        ipAddress: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        lastActiveAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        current: { type: boolean }
+    SessionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/SessionInfo" } }
+        nextCursor: { type: [string, "null"] }
+    WorkspaceRole: { type: string, enum: [OWNER, ADMIN, MEMBER] }
+    Workspace:
+      type: object
+      required: [id, name, slug, role, autoApproveScripts, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string, pattern: "^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$" }
+        role: { $ref: "#/components/schemas/WorkspaceRole" }
+        autoApproveScripts:
+          { type: boolean, description: "Agents may run Mac scripts without asking (owner's choice, default false)." }
+        createdAt: { type: string, format: date-time }
+    WorkspacePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Workspace" } }
+        nextCursor: { type: [string, "null"] }
+    CreateWorkspaceRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        slug: { type: string, pattern: "^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$" }
+    Member:
+      type: object
+      required: [userId, email, displayName, role, joinedAt]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        role: { $ref: "#/components/schemas/WorkspaceRole" }
+        joinedAt: { type: string, format: date-time }
+    MemberPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Member" } }
+        nextCursor: { type: [string, "null"] }
+    AddMemberRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+        role: { type: string, enum: [ADMIN, MEMBER], default: MEMBER }
+    UpdateMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [ADMIN, MEMBER] }
+    AgentActor:
+      type: object
+      required: [id, displayName]
+      properties: { id: { type: string, format: uuid }, displayName: { type: string } }
+    Agent:
+      type: object
+      description: An agent is a name and a plain-language description of its job (ADR 0005).
+      required:
+        [id, workspaceId, name, description, status, version, createdBy, canEdit, createdAt, updatedAt, archivedAt]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [ACTIVE, ARCHIVED] }
+        version: { type: integer, minimum: 1, description: Increases whenever the description changes. }
+        createdBy:
+          oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }]
+          description: Null when the creator's account was deleted.
+        canEdit: { type: boolean, description: "Whether the caller may edit, archive, or restore it." }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        archivedAt: { type: [string, "null"], format: date-time }
+    AgentPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Agent" } }
+        nextCursor: { type: [string, "null"] }
+    CreateAgentRequest:
+      type: object
+      additionalProperties: false
+      required: [name, description]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description:
+          { type: string, minLength: 1, maxLength: 2000, description: "What the agent does, in plain language." }
+    UpdateAgentRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: At least one of name or description is required.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, minLength: 1, maxLength: 2000 }
+        expectedVersion: { type: integer, minimum: 1 }
+    AgentVersion:
+      type: object
+      required: [version, description, createdBy, createdAt]
+      properties:
+        version: { type: integer, minimum: 1 }
+        description: { type: string }
+        createdBy: { oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }] }
+        createdAt: { type: string, format: date-time }
+    AgentVersionPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AgentVersion" } }
+        nextCursor: { type: [string, "null"] }
+    RunStatus:
+      type: string
+      enum: [QUEUED, PLANNING, RUNNING, WAITING_FOR_APPROVAL, SUCCEEDED, FAILED, CANCEL_REQUESTED, CANCELLED, TIMED_OUT]
+    CreateRunRequest:
+      type: object
+      additionalProperties: false
+      required: [objective]
+      properties:
+        objective: { type: string, minLength: 1, maxLength: 4000 }
+        idempotencyKey: { type: string, pattern: "^[A-Za-z0-9._:-]{1,128}$" }
+        source:
+          type: string
+          enum: [TYPED, VOICE]
+          description: How the objective was given; spoken ones may contain misheard words, which the agent allows for.
+        followUpOf:
+          type: string
+          format: uuid
+          description: A run of the same workspace this one continues (e.g. answering its question). 404 otherwise.
+        timing:
+          type: object
+          additionalProperties: false
+          required: [sinceListeningMs, sinceSpeechEndMs]
+          description: Spoken requests only. How long the client had been listening, and how long ago the person stopped speaking, when it sent the request. Used only to measure latency.
+          properties:
+            sinceListeningMs:
+              type: integer
+              minimum: 0
+              maximum: 86400000
+            sinceSpeechEndMs:
+              type: integer
+              minimum: 0
+              maximum: 600000
+    Run:
+      type: object
+      required:
+        [
+          id,
+          workspaceId,
+          agent,
+          objective,
+          status,
+          summary,
+          errorSummary,
+          pendingApprovals,
+          createdBy,
+          createdAt,
+          updatedAt,
+          startedAt,
+          finishedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        agent:
+          type: object
+          required: [id, name, version]
+          properties:
+            { id: { type: string, format: uuid }, name: { type: string }, version: { type: integer, minimum: 1 } }
+        objective: { type: string }
+        status: { $ref: "#/components/schemas/RunStatus" }
+        summary: { type: [string, "null"] }
+        errorSummary: { type: [string, "null"], description: "Short, safe failure reason." }
+        pendingApprovals: { type: integer, minimum: 0 }
+        createdBy: { oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        startedAt: { type: [string, "null"], format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+    RunPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Run" } }
+        nextCursor: { type: [string, "null"] }
+    Task:
+      type: object
+      required: [id, key, title, objective, status, dependsOn, attempt, output, error, startedAt, finishedAt]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string }
+        title: { type: string }
+        objective: { type: string }
+        status:
+          {
+            type: string,
+            enum: [PENDING, READY, RUNNING, WAITING_FOR_APPROVAL, SUCCEEDED, FAILED, SKIPPED, CANCELLED, TIMED_OUT],
+          }
+        dependsOn: { type: array, items: { type: string, format: uuid } }
+        attempt: { type: integer, minimum: 0 }
+        output: { type: [string, "null"] }
+        error: { type: [string, "null"] }
+        startedAt: { type: [string, "null"], format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+    RunEvent:
+      type: object
+      description: "What people see of a run, in plain language. Types: run.created {}, run.status {to, reason?}, plan.created {tasks:[{key,title}]}, task.status {key,to}, model.message {text}, action.started {text}, action.finished {text, ok}, approval.requested {approvalId, summary}, approval.resolved {approvalId, status}, run.summary {text}, run.error {message}, user.message {text, source} (what a person told the run), run.agent {name} (the agent DoStack handed a request that named none). Internal details (including anything agents remember about people) (tools, arguments, routing, checks) are never included; `lastSequence` may skip over them."
+      required: [sequence, type, taskId, payload, createdAt]
+      properties:
+        sequence: { type: integer, minimum: 1 }
+        type: { type: string }
+        taskId: { type: [string, "null"], format: uuid }
+        payload: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    SendRunMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 2000 }
+        source: { type: string, enum: [TYPED, VOICE], default: TYPED }
+    RunMessage:
+      type: object
+      required: [id, text, source, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string }
+        source: { type: string, enum: [TYPED, VOICE] }
+        createdAt: { type: string, format: date-time }
+    SentRunMessage:
+      type: object
+      required: [message, run]
+      properties:
+        message: { $ref: "#/components/schemas/RunMessage" }
+        run: { $ref: "#/components/schemas/Run" }
+    VoiceStatus:
+      type: object
+      required: [available]
+      properties:
+        available: { type: boolean }
+    VoiceServerMessage:
+      description: JSON text frames on the voice WebSocket.
+      oneOf:
+        - { type: object, required: [type], properties: { type: { const: ready } } }
+        - { type: object, required: [type], properties: { type: { const: speech_started } } }
+        - type: object
+          required: [type, text, isFinal, speechFinal]
+          properties:
+            type: { const: transcript }
+            text: { type: string }
+            isFinal: { type: boolean, description: This stretch of audio won't change any more. }
+            speechFinal:
+              { type: boolean, description: The speaker paused; the final words since the last pause are one phrase. }
+        - { type: object, required: [type], properties: { type: { const: utterance_end } } }
+        - { type: object, required: [type, message], properties: { type: { const: error }, message: { type: string } } }
+    RunEventList:
+      type: object
+      required: [items, lastSequence]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/RunEvent" } }
+        lastSequence: { type: integer, minimum: 0 }
+    Resume:
+      type: object
+      required: [fileName, contentType, size, preview, updatedAt]
+      properties:
+        fileName: { type: string }
+        contentType:
+          {
+            type: string,
+            enum:
+              [application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, text/plain],
+          }
+        size: { type: integer, minimum: 0 }
+        preview: { type: string, description: "The start of the text read from the file." }
+        resumedRuns: { type: integer, minimum: 0, description: "On upload: paused runs that continue now." }
+        updatedAt: { type: string, format: date-time }
+    ResumeState:
+      type: object
+      required: [resume]
+      properties:
+        resume: { oneOf: [{ $ref: "#/components/schemas/Resume" }, { type: "null" }] }
+    UploadResumeRequest:
+      type: object
+      additionalProperties: false
+      required: [fileName, contentType, data]
+      properties:
+        fileName: { type: string, minLength: 1, maxLength: 200 }
+        contentType:
+          {
+            type: string,
+            enum:
+              [application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, text/plain],
+          }
+        data: { type: string, description: "The file, base64-encoded (at most 5 MB decoded)." }
+    Approval:
+      type: object
+      required:
+        [
+          id,
+          workspaceId,
+          runId,
+          taskId,
+          agentName,
+          runObjective,
+          summary,
+          details,
+          kind,
+          status,
+          requestedAt,
+          resolvedAt,
+          resolvedBy,
+          note,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        runId: { type: string, format: uuid }
+        taskId: { type: [string, "null"], format: uuid }
+        agentName: { type: string }
+        runObjective: { type: string }
+        summary: { type: string, description: "What will happen, in plain language." }
+        details:
+          {
+            type: object,
+            additionalProperties: true,
+            description: "User-meaningful specifics with friendly labels (e.g. Title, Text, Comment); never code or internal identifiers.",
+          }
+        kind:
+          type: string
+          enum: [action, resume]
+          description: >-
+            `resume`: the agent needs the run starter's resume (ADR 0014). Uploading one approves it; approving
+            without one returns 409 RESUME_REQUIRED.
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED] }
+        requestedAt: { type: string, format: date-time }
+        resolvedAt: { type: [string, "null"], format: date-time }
+        resolvedBy: { oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }] }
+        note: { type: [string, "null"] }
+    ApprovalPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Approval" } }
+        nextCursor: { type: [string, "null"] }
+    ResolveApprovalRequest:
+      type: object
+      additionalProperties: false
+      properties: { note: { type: string, maxLength: 4000 } }
+    ProviderStatus: { type: string, enum: [missing, unchecked, ok, rejected] }
+    RuntimeSummary:
+      type: object
+      required: [workers, openai, typesafe, openaiStatus, typesafeStatus, capabilities]
+      properties:
+        workers: { type: integer, minimum: 0 }
+        openai: { type: boolean, description: An OpenAI key is configured on some worker. }
+        typesafe: { type: boolean }
+        openaiStatus: { $ref: "#/components/schemas/ProviderStatus" }
+        typesafeStatus: { $ref: "#/components/schemas/ProviderStatus" }
+        capabilities: { type: array, items: { type: string } }
+    Integration:
+      type: object
+      required: [provider, status, accountLogin, tokenHint, connectedBy, lastCheckedAt, createdAt]
+      properties:
+        provider: { type: string, enum: [GITHUB, GOOGLE_CALENDAR, GMAIL] }
+        status: { type: string, enum: [CONNECTED, INVALID] }
+        accountLogin: { type: string }
+        tokenHint: { type: string, description: Last characters of the token only. }
+        connectedBy: { oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }] }
+        lastCheckedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+    AuditEntry:
+      type: object
+      required: [id, actor, action, targetType, targetId, metadata, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        actor: { oneOf: [{ $ref: "#/components/schemas/AgentActor" }, { type: "null" }] }
+        action:
+          { type: string, description: "e.g. agent.created, run.cancelled, approval.approved, integration.connected" }
+        targetType: { type: string }
+        targetId: { type: [string, "null"] }
+        metadata: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    AuditPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } }
+        nextCursor: { type: [string, "null"] }

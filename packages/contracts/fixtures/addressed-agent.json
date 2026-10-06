@@ -1,0 +1,29 @@
+{
+  "agents": ["Desktop agent", "PR reviewer", "PR", "Job applier", "Notes"],
+  "cases": [
+    {
+      "text": "Desktop agent can you please open my notes",
+      "agent": "Desktop agent",
+      "rest": "can you please open my notes"
+    },
+    { "text": "desktop, open Safari", "agent": "Desktop agent", "rest": "open Safari" },
+    { "text": "Hey Desktop: set the volume to 30%", "agent": "Desktop agent", "rest": "set the volume to 30%" },
+    { "text": "Deskop agent, play some music", "agent": "Desktop agent", "rest": "play some music" },
+    {
+      "text": "Ask the PR reviewer to look at pull request 12",
+      "agent": "PR reviewer",
+      "rest": "look at pull request 12"
+    },
+    { "text": "PR agent, review my open pull requests", "agent": "PR", "rest": "review my open pull requests" },
+    {
+      "text": "Tell job applier to apply to https://jobs.lever.co/acme/1",
+      "agent": "Job applier",
+      "rest": "apply to https://jobs.lever.co/acme/1"
+    },
+    { "text": "Job applier", "agent": "Job applier", "rest": "" },
+    { "text": "Notes app open please", "agent": null },
+    { "text": "open my notes", "agent": null },
+    { "text": "create a desktop folder called demo", "agent": null },
+    { "text": "Nots, add milk", "agent": "Notes", "rest": "add milk" }
+  ]
+}

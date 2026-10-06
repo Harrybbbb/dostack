@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json.schemastore.org/nest-cli",
+  "collection": "@nestjs/schematics",
+  "sourceRoot": "src",
+  "compilerOptions": {
+    "tsConfigPath": "tsconfig.build.json",
+    "deleteOutDir": true,
+    "assets": [
+      {
+        "include": "capabilities/browser/page-script.js",
+        "outDir": "dist"
+      },
+      {
+        "include": "capabilities/desktop/windows.ps1",
+        "outDir": "dist"
+      }
+    ],
+    "watchAssets": true
+  }
+}
