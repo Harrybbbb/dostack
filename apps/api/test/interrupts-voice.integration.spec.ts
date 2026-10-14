@@ -196,6 +196,43 @@ describe.runIf(integrationEnabled)("interrupts, memory cleanup and voice", () =>
       ).toBe("RUN_FINISHED");
       expect(await prisma.runMessage.count()).toBe(0);
     });
+
+    it("continues a finished run when asked (the voice notch, ADR 0017), never a cancelled one", async () => {
+      const owner = await signUp(app, "Owner");
+      const { run, messages } = await setup(owner);
+      const finishedAt = new Date();
+      await prisma.run.update({
+        where: { id: run.id },
+        data: { status: "SUCCEEDED", finishedAt, summary: "Paris.", startedAt: finishedAt },
+      });
+
+      const sent = sendResponse.parse(
+        (await owner.browser.post(messages).send({ text: "And Japan?", source: "VOICE", continue: true }).expect(201))
+          .body,
+      );
+      expect(sent.run).toMatchObject({ status: "QUEUED", finishedAt: null, summary: null });
+      const stored = await prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(stored.startedAt).toEqual(finishedAt); // its history stays: only the outcome is reopened
+      const status = await prisma.runEvent.findFirstOrThrow({
+        where: { runId: run.id, type: "run.status" },
+        orderBy: { sequence: "desc" },
+      });
+      expect(status.payload).toMatchObject({ from: "SUCCEEDED", to: "QUEUED" });
+      expect(await prisma.runMessage.count({ where: { runId: run.id, deliveredAt: null } })).toBe(1);
+
+      await prisma.run.update({ where: { id: run.id }, data: { status: "FAILED" } });
+      await owner.browser.post(messages).send({ text: "try again", continue: true }).expect(201);
+
+      await prisma.run.update({ where: { id: run.id }, data: { status: "CANCELLED" } });
+      expect(
+        apiErrorSchema.parse((await owner.browser.post(messages).send({ text: "x", continue: true }).expect(409)).body)
+          .error.code,
+      ).toBe("RUN_FINISHED");
+      await prisma.run.update({ where: { id: run.id }, data: { status: "SUCCEEDED" } });
+      expect(
+        apiErrorSchema.parse((await owner.browser.post(messages).send({ text: "x" }).expect(409)).body).error.code,
+      ).toBe("RUN_FINISHED");
+    });
   });
 
   it("records spoken runs and what they continue, only within the workspace", async () => {

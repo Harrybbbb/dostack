@@ -22,8 +22,13 @@ export const RUNNER_TOOLS: Record<RunnerCapability, readonly string[]> = {
     "create_folder",
     "create_file",
     "open_in_app",
+    "list_folder",
+    "find_files",
+    "read_file",
+    "move_to_trash",
+    "take_screenshot",
     "run_applescript",
-    // Windows (ADR 0015): the same tools except Notes, Reminders and AppleScript, plus PowerShell.
+    // Windows (ADR 0015): the same tools except Notes, Reminders, AppleScript, the Trash and screenshots, plus PowerShell.
     "run_powershell",
   ],
   CLAUDE_CODE: ["inspect_folder", "run_claude_code", "continue_claude_code", "show_changes", "git_diff"],

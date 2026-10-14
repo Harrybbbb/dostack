@@ -26,6 +26,11 @@ export const voiceServerMessageSchema = z.discriminatedUnion("type", [
     text: z.string(),
     isFinal: z.boolean(),
     speechFinal: z.boolean(),
+    /**
+     * Where these words end in the audio sent so far, in seconds: lets a client that stops listening tell
+     * whether everything it sent has been transcribed (the Mac app's notch finishes at once then).
+     */
+    end: z.number().nonnegative().optional(),
   }),
   /** A longer silence: flush whatever final words are pending. */
   z.object({ type: z.literal("utterance_end") }),
@@ -34,8 +39,15 @@ export const voiceServerMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type VoiceServerMessage = z.infer<typeof voiceServerMessageSchema>;
 
-/** Text frames the client may send besides audio. `stop` flushes the last words, then the server closes. */
-export const voiceClientMessageSchema = z.discriminatedUnion("type", [z.object({ type: z.literal("stop") })]);
+/**
+ * Text frames the client may send besides audio. `stop` flushes the last words, then the server closes.
+ * `keepalive`: still here, just quiet (the Mac app's voice gate sends no audio between phrases, ADR 0017),
+ * so the session isn't ended as idle.
+ */
+export const voiceClientMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("stop") }),
+  z.object({ type: z.literal("keepalive") }),
+]);
 export type VoiceClientMessage = z.infer<typeof voiceClientMessageSchema>;
 
 /**
@@ -85,7 +97,9 @@ const STOP =
 const APPROVE =
   /^(?:(?:yes|yeah|yep|ok(?:ay)?|sure)[,.!]?\s*)?(?:(?:approve|approved|go ahead|do it|confirm|allow|yes do it|you can|sure)(?: it| that)?|yes|yeah|yep)[.!]*$/i;
 const REJECT = /^(?:(?:no|nope)[,.!]?\s*)?(?:reject|reject it|deny|don't|do not|don't do (?:it|that)|no|nope)[.!]*$/i;
-const FILLER = /^(?:u+h+|u+m+|h+m+|a+h+|e+r+|o+h+|okay|ok|so|and|yeah|yes|no|hello|hey|hi|the|a)[.!?,]*$/i;
+/** One or more fillers and nothing else ("Okay. Okay.", "uh, hello?"). */
+const FILLER =
+  /^(?:(?:u+h+|u+m+|h+m+|a+h+|e+r+|o+h+|okay|ok|so|and|yeah|yes|no|hello|hey|hi|the|a)[.!?,]*(?:\s+|$))+$/i;
 
 /**
  * What a spoken phrase means. A phrase that is only "stop" / "cancel" / "never mind" stops the run; a bare

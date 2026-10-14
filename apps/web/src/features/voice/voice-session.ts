@@ -1,4 +1,6 @@
 import { UtteranceAssembler, VOICE_AUDIO, VOICE_PATH, voiceServerMessageSchema } from "@agentos/contracts";
+import { SPEECH_GATE, SpeechGate } from "./vad/speech-gate";
+import { type SpeechDetector } from "./vad/silero";
 
 export type VoiceSessionState = "connecting" | "listening" | "stopping" | "closed";
 
@@ -24,6 +26,18 @@ export class VoiceSessionError extends Error {
 const WORKLET_URL = "/voice/pcm-recorder.js";
 /** Audio captured before the socket opens is held (up to ~5 s) rather than lost. */
 const MAX_PENDING_CHUNKS = 50;
+/** With the voice gate closed nothing is sent; this often, the server hears that the session is still on. */
+const KEEPALIVE_MS = 15_000;
+/** Each chunk the recorder posts is 100 ms of 16 kHz audio (public/voice/pcm-recorder.js). */
+const CHUNK_SECONDS = 0.1;
+
+export interface VoiceSessionOptions {
+  /**
+   * Scores audio for speech (Silero VAD, the Mac app's notch): only speech, with a little around it, reaches
+   * the speech service. If it can't load, everything is sent, as without it.
+   */
+  detector?: () => Promise<SpeechDetector>;
+}
 
 function socketUrl(workspaceId: string | undefined): string {
   const url = new URL(VOICE_PATH, window.location.href);
@@ -55,15 +69,27 @@ export class VoiceSession {
   private readonly pending: ArrayBuffer[] = [];
   private state: VoiceSessionState = "connecting";
   private failed = false;
+  private gate: { detector: SpeechDetector; gate: SpeechGate; queue: Promise<void> } | null = null;
+  private lastSent = 0;
+  /** Audio sent so far (seconds), where speech last ended in it, and where the last finished phrase ends. */
+  private sentSeconds = 0;
+  private speechEnd = 0;
+  private finalEnd = 0;
+  private keepalive: ReturnType<typeof setInterval> | undefined;
 
   private constructor(
     private readonly events: VoiceSessionEvents,
     private readonly workspaceId?: string,
+    private readonly options: VoiceSessionOptions = {},
   ) {}
 
   /** Asks for the microphone and connects. Throws `VoiceSessionError` with a message people can act on. */
-  static async start(events: VoiceSessionEvents, workspaceId?: string): Promise<VoiceSession> {
-    const session = new VoiceSession(events, workspaceId);
+  static async start(
+    events: VoiceSessionEvents,
+    workspaceId?: string,
+    options: VoiceSessionOptions = {},
+  ): Promise<VoiceSession> {
+    const session = new VoiceSession(events, workspaceId, options);
     try {
       await session.open();
     } catch (error) {
@@ -78,6 +104,8 @@ export class VoiceSession {
       throw new VoiceSessionError("This browser can't use the microphone here.");
     }
     this.events.onState("connecting");
+    // The speech detector loads while the microphone opens; failing to load just means no gate.
+    const detecting = this.options.detector?.().catch(() => null) ?? Promise.resolve(null);
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -93,6 +121,8 @@ export class VoiceSession {
     }
 
     this.context = await audioContext();
+    // Started without a click (the Mac app's shortcut), audio may begin suspended; it never records then.
+    if (this.context.state === "suspended") await this.context.resume().catch(() => undefined);
     await this.context.audioWorklet.addModule(WORKLET_URL);
     let source: MediaStreamAudioSourceNode;
     try {
@@ -105,9 +135,11 @@ export class VoiceSession {
       source = this.context.createMediaStreamSource(this.stream);
     }
     this.node = new AudioWorkletNode(this.context, "dostack-pcm-recorder");
+    const detector = await detecting;
+    if (detector) this.gate = { detector, gate: new SpeechGate(), queue: Promise.resolve() };
     this.node.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
       this.events.onLevel(Math.min(1, event.data.level * 4));
-      this.sendAudio(event.data.pcm);
+      this.capture(event.data.pcm);
     };
     source.connect(this.node);
 
@@ -133,12 +165,44 @@ export class VoiceSession {
       );
     });
     for (const chunk of this.pending.splice(0)) socket.send(chunk);
+    this.lastSent = Date.now();
+    // Listening now: the server holds the audio while it connects to the speech service (up to a second or
+    // two), then transcribes it, so nothing said in the meantime is lost and nobody waits to start talking.
+    this.setState("listening");
+    if (this.gate) {
+      this.keepalive = setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN && Date.now() - this.lastSent > KEEPALIVE_MS) {
+          socket.send(JSON.stringify({ type: "keepalive" }));
+          this.lastSent = Date.now();
+        }
+      }, 1_000);
+    }
+  }
+
+  /** A captured chunk: through the voice gate when there is one (in order), else straight on. */
+  private capture(chunk: ArrayBuffer): void {
+    const gate = this.gate;
+    if (!gate) return this.sendAudio(chunk);
+    gate.queue = gate.queue.then(async () => {
+      let probability: number;
+      try {
+        probability = await gate.detector.probability(new Int16Array(chunk));
+      } catch {
+        probability = 1; // a scoring failure must never drop what the person said
+      }
+      for (const part of gate.gate.push(chunk, probability)) this.sendAudio(part);
+      // Where in the audio sent the person last spoke (this chunk, if it held speech and went out).
+      if (probability >= SPEECH_GATE.stay && gate.gate.open) this.speechEnd = this.sentSeconds;
+    });
   }
 
   private sendAudio(chunk: ArrayBuffer): void {
-    if (this.state === "stopping" || this.state === "closed") return;
+    // While stopping, only chunks captured before the stop are still on their way (the microphone is off).
+    if (this.state === "closed") return;
+    this.sentSeconds += chunk.byteLength / 2 / VOICE_AUDIO.sampleRate;
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(chunk);
+      this.lastSent = Date.now();
       return;
     }
     this.pending.push(chunk);
@@ -156,11 +220,30 @@ export class VoiceSession {
     const parsed = voiceServerMessageSchema.safeParse(raw);
     if (!parsed.success) return;
     const message = parsed.data;
-    if (message.type === "ready") return this.setState("listening");
+    if (message.type === "ready") return;
     if (message.type === "error") return this.fail(message.message);
+    if (message.type === "transcript" && message.speechFinal && message.end !== undefined) {
+      this.finalEnd = Math.max(this.finalEnd, message.end);
+    }
     const phrase = this.assembler.push(message);
     this.events.onCaption(this.assembler.pending);
     if (phrase) this.events.onPhrase(phrase);
+    // Let go already, and those were the last words: finish now rather than wait for the server to close.
+    if (this.state === "stopping" && this.settled()) this.finish();
+  }
+
+  /**
+   * Everything said has come back as final words: the speech service finished a phrase at or after the last
+   * audio that held speech (positions in the audio sent, so a lagging service can't fool it), and nothing
+   * is half-heard. Only knowable with the voice gate.
+   */
+  private settled(): boolean {
+    return (
+      this.gate !== null &&
+      this.speechEnd > 0 &&
+      !this.assembler.pending &&
+      this.finalEnd >= this.speechEnd - CHUNK_SECONDS / 2
+    );
   }
 
   /** Stops the microphone, lets the last words arrive (they're still acted on), then closes. */
@@ -168,13 +251,18 @@ export class VoiceSession {
     if (this.state === "stopping" || this.state === "closed") return;
     this.setState("stopping");
     this.releaseMicrophone();
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: "stop" }));
-      // The server closes once the words are flushed; don't wait forever.
-      setTimeout(() => this.finish(), 2_500);
-    } else {
-      this.finish();
-    }
+    // Chunks still being scored hold the last words: send them before asking the server to finish.
+    const scored = this.gate?.queue ?? Promise.resolve();
+    void scored.then(() => {
+      if (this.settled()) return this.finish(); // the last words are already in: no need to wait
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.socket.send(JSON.stringify({ type: "stop" }));
+        // The server closes once the words are flushed; don't wait forever.
+        setTimeout(() => this.finish(), 2_500);
+      } else {
+        this.finish();
+      }
+    });
   }
 
   private fail(message: string): void {
@@ -194,6 +282,9 @@ export class VoiceSession {
   }
 
   private teardown(): void {
+    clearInterval(this.keepalive);
+    this.gate?.detector.release();
+    this.gate = null;
     this.releaseMicrophone();
     if (this.socket && this.socket.readyState <= WebSocket.OPEN) this.socket.close(1000);
     this.socket = null;

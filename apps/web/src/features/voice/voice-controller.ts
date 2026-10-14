@@ -1,6 +1,6 @@
 import { PhraseBatcher } from "@agentos/contracts";
 import { type VoiceApi, VoiceDispatcher, type VoiceOutcome, type VoiceTarget } from "./dispatcher";
-import { VoiceSession, VoiceSessionError, type VoiceSessionState } from "./voice-session";
+import { VoiceSession, VoiceSessionError, type VoiceSessionEvents, type VoiceSessionState } from "./voice-session";
 
 export type VoiceStatus = "idle" | VoiceSessionState;
 
@@ -21,6 +21,9 @@ export interface VoiceHandlers {
   onError(title: string, description: string): void;
 }
 
+/** Opens a listening session (the microphone, by default); tests pass a scripted one. */
+export type StartVoiceSession = (events: VoiceSessionEvents, workspaceId?: string) => Promise<{ stop(): void }>;
+
 const IDLE: VoiceSnapshot = { status: "idle", target: null, caption: "", level: 0, heard: null, pending: "" };
 const HEARD_MS = 4_000;
 const CHECK_MS = 150;
@@ -32,9 +35,9 @@ const CHECK_MS = 150;
 export class VoiceController {
   private snapshot: VoiceSnapshot = IDLE;
   private readonly listeners = new Set<() => void>();
-  private session: VoiceSession | null = null;
+  private session: { stop(): void } | null = null;
   /** A session still starting (microphone permission, connection); stopping before it's up cancels it. */
-  private starting: { session: VoiceSession | null; cancelled: boolean } | null = null;
+  private starting: { session: { stop(): void } | null; cancelled: boolean } | null = null;
   private heardTimer: ReturnType<typeof setTimeout> | undefined;
   private handlers: VoiceHandlers | null = null;
   private readonly dispatcher: VoiceDispatcher;
@@ -44,7 +47,10 @@ export class VoiceController {
   private listeningSince = 0;
   private lastPhraseAt = 0;
 
-  constructor(api: VoiceApi) {
+  constructor(
+    api: VoiceApi,
+    private readonly startSession: StartVoiceSession = (events, workspaceId) => VoiceSession.start(events, workspaceId),
+  ) {
     this.dispatcher = new VoiceDispatcher(
       api,
       () => this.snapshot.target,
@@ -82,10 +88,10 @@ export class VoiceController {
     });
     this.listeningSince = Date.now();
     // Events can fire before `start` resolves, so they check against this holder.
-    const holder: { session: VoiceSession | null; cancelled: boolean } = { session: null, cancelled: false };
+    const holder: { session: { stop(): void } | null; cancelled: boolean } = { session: null, cancelled: false };
     this.starting = holder;
     try {
-      holder.session = await VoiceSession.start(
+      holder.session = await this.startSession(
         {
           onState: (state) => {
             if (holder.cancelled) return;

@@ -189,6 +189,7 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
     timeoutMs = 60_000,
     maxTokens?: number,
     extras: ConstructorParameters<typeof RunEngine>[7] = {},
+    planTimeoutMs?: number,
   ) {
     const store = new RunStore(prisma as PrismaService, redis);
     // An inert second capability that acts, so multi-step requests can be planned across capabilities.
@@ -211,7 +212,7 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
       registry,
       chat,
       decision,
-      { runTimeoutMs: timeoutMs, maxSteps: 10, maxTokens, maxParallelTasks: 3, watchIntervalMs: 50 },
+      { runTimeoutMs: timeoutMs, maxSteps: 10, maxTokens, maxParallelTasks: 3, watchIntervalMs: 50, planTimeoutMs },
       logger,
       extras,
     );
@@ -239,14 +240,18 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
     expect(done).toMatchObject({ status: "SUCCEEDED", summary: "Paris.", errorSummary: null });
     expect(done.startedAt).not.toBeNull();
     expect(done.finishedAt).not.toBeNull();
+    const statuses = await prisma.runEvent.findMany({
+      where: { runId: run.id, type: "run.status" },
+      orderBy: { sequence: "asc" },
+    });
+    expect(statuses.map((e) => (e.payload as { to: string }).to)).toEqual(["RUNNING", "SUCCEEDED"]);
     expect(done.usage).toEqual({ openai: { input: 10, output: 5 }, typesafe: { input: 6, output: 2 } });
     expect(done.tasks).toHaveLength(1);
     expect(done.tasks[0]).toMatchObject({ capability: "GENERAL", status: "SUCCEEDED", output: "Paris." });
     expect(await eventTypes(run.id)).toEqual([
-      "run.status",
+      "run.status", // straight to running: no separate planning stage for a one-step request
       "run.routed",
       "plan.created",
-      "run.status",
       "task.status",
       "task.status",
       "run.summary",
@@ -715,6 +720,35 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
       expect((planned.payload as { tasks: unknown[] }).tasks).toHaveLength(1);
     });
 
+    it("plans with the fast model, and runs as one step when planning takes too long", async () => {
+      const seed = await seedAgent(prisma);
+      const run = await createRun(prisma, seed, "Summarize my notes and open GitHub");
+      let mainPlanned = false;
+      const main = new FakeChat((_messages, tools) => {
+        if (tools?.some((t) => t.name === "submit_plan")) mainPlanned = true;
+        return say("Done.");
+      });
+      // The fast model is asked for the plan and never answers: the run must not wait for it.
+      let asked = 0;
+      const fast: ChatModel = {
+        complete: (input) => {
+          if (!input.tools?.some((t) => t.name === "submit_plan")) return main.complete(input);
+          asked += 1;
+          return new Promise((_resolve, reject) =>
+            input.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+          );
+        },
+      };
+      const started = Date.now();
+      await engine(main, choose("GENERAL", true), 60_000, undefined, { actionChat: fast }, 300).execute(run.id);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(asked).toBe(1);
+      expect(mainPlanned).toBe(false); // the slow reasoning model is never asked to plan
+      const done = await prisma.run.findUniqueOrThrow({ where: { id: run.id }, include: { tasks: true } });
+      expect(done.status).toBe("SUCCEEDED");
+      expect(done.tasks).toHaveLength(1);
+    });
+
     it("plans multi-step work, runs independent steps in parallel, and passes results to dependents", async () => {
       const seed = await seedAgent(prisma);
       const run = await createRun(prisma, seed, "Summarize my notes and suggest a plan");
@@ -1015,7 +1049,8 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
       const done = await prisma.run.findUniqueOrThrow({ where: { id: run.id }, include: { tasks: true } });
       expect(done.status).toBe("SUCCEEDED");
       expect(done.tasks.map((t) => t.capability)).toEqual(["DESKTOP"]);
-      expect(chat.calls).toHaveLength(1); // the step's turn only: no planning request
+      // No planning request (the step's own turns only).
+      expect(chat.calls.some((c) => (c[0]?.content ?? "").includes("submit_plan"))).toBe(false);
     });
 
     it("runs desktop steps on the fast action model and everything else on the main one", async () => {
@@ -1188,6 +1223,80 @@ describe.runIf(process.env.AGENTOS_INTEGRATION === "1")("run engine", () => {
       const followUp = chat.calls.find((c) => lastUser(c).includes("Japan"))!;
       expect(followUp.filter((m) => m.role === "user")).toHaveLength(1);
       expect(await eventTypes(run.id)).toContain("plan.extended");
+    });
+  });
+
+  describe("steps that act must try (ADR 0017)", () => {
+    const lastUserText = (messages: ChatMessage[]) => messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
+
+    it("pushes a desktop step that answers from memory to use its tools, once", async () => {
+      const seed = await seedAgent(prisma);
+      const run = await createRun(prisma, seed, "What notes do I have?");
+      // First it repeats an old outcome without looking; pushed, it looks.
+      const chat = new FakeChat((messages) => {
+        if (toolResults(messages).length) return say("You have: Groceries, Ideas.");
+        if (lastUserText(messages).includes("You haven't used any tool")) return callTool("n1", "list_notes", {});
+        return say("I can't see your notes; macOS blocks it.");
+      });
+      await engine(chat, choose("DESKTOP")).execute(run.id);
+      const done = await prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(done).toMatchObject({ status: "SUCCEEDED", summary: "You have: Groceries, Ideas." });
+      expect(counters.reads).toBe(1);
+    });
+
+    it("accepts an answer the second time (no loop), and never pushes general questions", async () => {
+      const seed = await seedAgent(prisma);
+      const desktop = await createRun(prisma, seed, "Say hi");
+      const stubborn = new FakeChat(() => say("Hi!"));
+      await engine(stubborn, choose("DESKTOP")).execute(desktop.id);
+      expect(stubborn.calls).toHaveLength(2);
+      expect(await prisma.run.findUniqueOrThrow({ where: { id: desktop.id } })).toMatchObject({ summary: "Hi!" });
+
+      const general = await createRun(prisma, seed, "What is the capital of France?");
+      const answer = new FakeChat(() => say("Paris."));
+      await engine(answer, choose("GENERAL")).execute(general.id);
+      expect(answer.calls).toHaveLength(1);
+    });
+  });
+
+  describe("continued runs (ADR 0017)", () => {
+    const lastUser = (messages: ChatMessage[]) => messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
+
+    it("picks a finished run up again with the person's message as a follow-up step", async () => {
+      const seed = await seedAgent(prisma);
+      const run = await createRun(prisma, seed, "What is the capital of France?");
+      const decision = choose("GENERAL");
+      const chat = new FakeChat((messages) => {
+        if (messages[0]!.content!.startsWith("Tell the user the outcome")) return say("Paris, then Tokyo.");
+        return say(lastUser(messages).includes("Japan") ? "Tokyo" : "Paris");
+      });
+      await engine(chat, decision).execute(run.id);
+      const first = await prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+      expect(first).toMatchObject({ status: "SUCCEEDED", summary: "Paris" });
+
+      // What the API does for a message with `continue`: the message, and the run queued again.
+      await prisma.runMessage.create({
+        data: { workspaceId: seed.workspace.id, runId: run.id, text: "And Japan?", source: "VOICE" },
+      });
+      await prisma.run.update({
+        where: { id: run.id },
+        data: { status: "QUEUED", finishedAt: null, summary: null },
+      });
+      await engine(chat, decision).execute(run.id);
+
+      const done = await prisma.run.findUniqueOrThrow({
+        where: { id: run.id },
+        include: { tasks: { orderBy: { position: "asc" } }, messages: true },
+      });
+      expect(done).toMatchObject({ status: "SUCCEEDED", summary: "Paris, then Tokyo." });
+      expect(done.startedAt).toEqual(first.startedAt);
+      expect(done.tasks.map((t) => [t.title, t.status, t.output])).toEqual([
+        ["What is the capital of France?", "SUCCEEDED", "Paris"],
+        ["Follow-up: And Japan?", "SUCCEEDED", "Tokyo"],
+      ]);
+      expect(done.messages[0]!.deliveredAt).not.toBeNull();
+      // Planned once: the continuation adds a step instead of planning the request again.
+      expect((await eventTypes(run.id)).filter((type) => type === "plan.created")).toHaveLength(1);
     });
   });
 

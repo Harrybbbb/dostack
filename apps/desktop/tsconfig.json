@@ -1,0 +1,11 @@
+{
+  "extends": "@agentos/config/tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.mts", "vitest.e2e.config.mts"]
+}

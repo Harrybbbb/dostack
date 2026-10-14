@@ -548,7 +548,10 @@ paths:
         finishes with a message unread (one that arrives as it wraps up becomes a follow-up step). Pending
         approvals are withdrawn (CANCELLED), and a run waiting on them resumes. Appears in the run's events as
         `user.message`. Finished runs return 409 `RUN_FINISHED`, stopping ones 409 `RUN_STOPPING`; 60 per
-        person per minute (429 `RATE_LIMITED`).
+        person per minute (429 `RATE_LIMITED`). With `continue: true` (the Mac app's voice notch, ADR 0017), a
+        run that SUCCEEDED or FAILED picks up again instead: it returns to QUEUED (finishedAt and summary
+        cleared, a `run.status` event) and the worker runs the message as a follow-up step. Cancelled and
+        timed-out runs still return 409.
       tags: [runs]
       requestBody:
         required: true
@@ -1344,6 +1347,9 @@ components:
       properties:
         text: { type: string, minLength: 1, maxLength: 2000 }
         source: { type: string, enum: [TYPED, VOICE], default: TYPED }
+        continue:
+          type: boolean
+          description: Pick a succeeded or failed run up again with this message instead of answering 409.
     RunMessage:
       type: object
       required: [id, text, source, createdAt]

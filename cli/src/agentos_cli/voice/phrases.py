@@ -97,8 +97,10 @@ _REJECT = re.compile(
     r"^(?:(?:no|nope)[,.!]?\s*)?(?:reject|reject it|deny|don't|do not|don't do (?:it|that)|no|nope)[.!]*$",
     re.IGNORECASE,
 )
+#: One or more fillers and nothing else ("Okay. Okay.", "uh, hello?"). Mirrors contracts `voice.ts`.
 _FILLER = re.compile(
-    r"^(?:u+h+|u+m+|h+m+|a+h+|e+r+|o+h+|okay|ok|so|and|yeah|yes|no|hello|hey|hi|the|a)[.!?,]*$", re.IGNORECASE
+    r"^(?:(?:u+h+|u+m+|h+m+|a+h+|e+r+|o+h+|okay|ok|so|and|yeah|yes|no|hello|hey|hi|the|a)[.!?,]*(?:\s+|$))+$",
+    re.IGNORECASE,
 )
 
 

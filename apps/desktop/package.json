@@ -1,0 +1,35 @@
+{
+  "name": "@agentos/desktop",
+  "productName": "DoStack",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DoStack for Mac: the web app in a native window, plus the voice notch.",
+  "author": "DoStack",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && electron .",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run",
+    "test:e2e": "node scripts/build.mjs && vitest run --config vitest.e2e.config.mts",
+    "icons": "node scripts/make-icons.mjs",
+    "dist:mac": "node scripts/build.mjs --production && electron-builder --config electron-builder.config.cjs --mac --publish never",
+    "dist:mac:arm64": "node scripts/build.mjs --production && electron-builder --config electron-builder.config.cjs --mac dmg --arm64 --publish never"
+  },
+  "devDependencies": {
+    "@agentos/config": "workspace:*",
+    "@agentos/contracts": "workspace:*",
+    "@types/node": "^22.19.0",
+    "electron": "44.4.5",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "eslint": "^9.39.0",
+    "globals": "^16.5.0",
+    "playwright-core": "1.63.0",
+    "sharp": "0.35.5",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.0",
+    "zod": "^4.1.0"
+  }
+}

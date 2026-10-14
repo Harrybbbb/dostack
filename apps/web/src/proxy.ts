@@ -3,8 +3,11 @@ import { type NextRequest, NextResponse } from "next/server";
 // Better Auth session cookie (cookiePrefix "agentos"); __Secure- variant on HTTPS.
 const SESSION_COOKIES = ["agentos.session_token", "__Secure-agentos.session_token"];
 const AUTH_PAGES = ["/sign-in", "/sign-up"];
-/** Reachable with or without a session (password reset links, the development mailbox). */
-const OPEN_PAGES = ["/forgot-password", "/reset-password", "/dev/mailbox"];
+/**
+ * Reachable with or without a session (password reset links, the development mailbox, and the Mac app's
+ * voice notch, which asks people to sign in itself rather than turning into a sign-in page).
+ */
+const OPEN_PAGES = ["/forgot-password", "/reset-password", "/dev/mailbox", "/notch"];
 
 /**
  * Optimistic routing only: checks that a session cookie exists. The API
@@ -30,5 +33,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Everything except the API proxy, Next internals, and static files.
-  matcher: ["/((?!v1/|_next/|favicon.ico|.*\\.(?:svg|png|jpg|ico|webp|txt)$).*)"],
+  matcher: ["/((?!v1/|_next/|favicon.ico|.*\\.(?:svg|png|jpg|ico|webp|txt|wasm|onnx)$).*)"],
 };

@@ -36,6 +36,9 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** In DoStack for Mac the window's traffic lights sit at the sidebar's top, over the toolbar's row. */
+const DESKTOP_TITLE_BAR = "40px";
+
 /** Translucent source-list sidebar, like a macOS window's. */
 export function Sidebar() {
   return (
@@ -51,7 +54,18 @@ export function Sidebar() {
       backdropFilter="saturate(180%) blur(24px)"
       borderRightWidth="0.5px"
       borderColor="rail.border"
+      css={{ "html[data-desktop='mac'] &": { paddingTop: DESKTOP_TITLE_BAR } }}
     >
+      {/* The title bar's strip: drags the window, like the toolbar beside it. */}
+      <Box
+        aria-hidden
+        display="none"
+        position="absolute"
+        top="0"
+        insetX="0"
+        h="14"
+        css={{ "html[data-desktop='mac'] &": { display: "block", WebkitAppRegion: "drag", appRegion: "drag" } }}
+      />
       <SidebarContent />
     </Box>
   );

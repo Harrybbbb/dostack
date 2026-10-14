@@ -4,6 +4,7 @@ import { PageTransition } from "@/components/motion/PageTransition";
 import { CommandPaletteProvider } from "@/features/command/components/CommandPalette";
 import { VoiceProvider } from "@/features/voice/VoiceProvider";
 import { AmbientLight } from "./AmbientLight";
+import { DesktopIntegration } from "./DesktopIntegration";
 import { SIDEBAR_WIDTH, Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 
@@ -13,6 +14,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <CommandPaletteProvider>
         <Box minH="100dvh" position="relative" isolation="isolate">
           <AmbientLight />
+          <DesktopIntegration />
           <Box
             asChild
             position="absolute"

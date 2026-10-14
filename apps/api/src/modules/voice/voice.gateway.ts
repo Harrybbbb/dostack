@@ -226,7 +226,14 @@ export class VoiceGateway implements OnApplicationBootstrap, OnApplicationShutdo
       } catch {
         return;
       }
-      if (voiceClientMessageSchema.safeParse(parsed).success && upstream.readyState === WebSocket.OPEN) {
+      const message = voiceClientMessageSchema.safeParse(parsed);
+      if (!message.success) return;
+      // Quiet but present (the voice gate holds back silence): not idle. Deepgram gets its own KeepAlive above.
+      if (message.data.type === "keepalive") {
+        lastAudio = Date.now();
+        return;
+      }
+      if (upstream.readyState === WebSocket.OPEN) {
         toUpstream(JSON.stringify({ type: "CloseStream" })); // flushes the last words; Deepgram then closes
       }
     });

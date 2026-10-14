@@ -5,6 +5,7 @@ packages:
 onlyBuiltDependencies:
   - "@prisma/engines"
   - "@swc/core"
+  - "electron"
   - "esbuild"
   - "prisma"
   - "sharp"

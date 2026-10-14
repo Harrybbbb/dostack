@@ -158,6 +158,16 @@ export const semanticTokens = defineSemanticTokens({
       fillHover: role("rgba(255, 255, 255, 0.24)", "rgba(255, 255, 255, 0.24)"),
     },
 
+    // The Mac app's voice notch: pure black in both appearances, so it merges with the hardware notch.
+    notch: {
+      bg: role("#000000", "#000000"),
+      fg: role("#FFFFFF", "#FFFFFF"),
+      fgMuted: role("rgba(255, 255, 255, 0.62)", "rgba(255, 255, 255, 0.62)"),
+      fgSubtle: role("rgba(255, 255, 255, 0.4)", "rgba(255, 255, 255, 0.4)"),
+      fill: role("rgba(255, 255, 255, 0.12)", "rgba(255, 255, 255, 0.12)"),
+      fillHover: role("rgba(255, 255, 255, 0.2)", "rgba(255, 255, 255, 0.2)"),
+    },
+
     // Window chrome on the auth screens
     chrome: {
       top: role("#FAFAFB", "#2A2A2F"),
@@ -273,6 +283,8 @@ export const semanticTokens = defineSemanticTokens({
       "0 12px 32px -8px rgba(0,0,0,0.45), 0 0 0 0.5px rgba(255,255,255,0.08)",
       "0 12px 32px -8px rgba(0,0,0,0.8), 0 0 0 0.5px rgba(255,255,255,0.12)",
     ),
+    /** Under the notch only (its top edge meets the screen's). */
+    notch: role("0 14px 32px -12px rgba(0,0,0,0.55)", "0 14px 32px -12px rgba(0,0,0,0.75)"),
   },
 });
 

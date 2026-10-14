@@ -15,7 +15,7 @@ import {
 } from "@agentos/contracts";
 import { z } from "zod";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { apiGet, apiRequest } from "@/lib/api/client";
 
 const base = (workspaceId: string) => `/v1/workspaces/${workspaceId}`;
@@ -65,6 +65,8 @@ export function useRun(workspaceId: string | undefined, runId: string) {
   return useQuery({
     queryKey: runKeys.detail(workspaceId ?? "none", runId),
     enabled: Boolean(workspaceId),
+    // A finished run can pick up again (continued by voice, ADR 0017); the page notices within seconds.
+    refetchInterval: 5_000,
     queryFn: ({ signal }) => apiGet(`${base(workspaceId!)}/runs/${runId}`, runSchema, { signal }),
   });
 }
@@ -158,32 +160,42 @@ export type StreamState = "connecting" | "live" | "ended" | "reconnecting";
  * Follows a run's events over SSE. The browser's EventSource reconnects on
  * its own and resends Last-Event-ID, so the server replays anything missed.
  * `onEvent` fires for each new event (deduplicated by sequence). Mount one
- * per run (key the component by run id) so state starts fresh.
+ * per run (key the component by run id) so state starts fresh. The server
+ * ends the stream once the run finishes; when `running` turns true again (a
+ * finished run continued by voice, ADR 0017), it follows on from there.
  */
-export function useRunEvents(workspaceId: string | undefined, runId: string, onEvent?: (event: RunEvent) => void) {
+export function useRunEvents(
+  workspaceId: string | undefined,
+  runId: string,
+  onEvent?: (event: RunEvent) => void,
+  running = true,
+) {
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [state, setState] = useState<StreamState>("connecting");
   const handle = useEffectEvent((event: RunEvent) => onEvent?.(event));
+  const last = useRef(0);
+  const ended = useRef(false);
 
   useEffect(() => {
-    if (!workspaceId) return;
-    let last = 0;
-    const source = new EventSource(`${base(workspaceId)}/runs/${runId}/stream`);
+    if (!workspaceId || (ended.current && !running)) return;
+    ended.current = false;
+    const source = new EventSource(`${base(workspaceId)}/runs/${runId}/stream?afterSequence=${last.current}`);
     source.onopen = () => setState("live");
     source.addEventListener("run-event", (message) => {
       const parsed = runEventSchema.safeParse(JSON.parse((message as MessageEvent<string>).data));
-      if (!parsed.success || parsed.data.sequence <= last) return;
-      last = parsed.data.sequence;
+      if (!parsed.success || parsed.data.sequence <= last.current) return;
+      last.current = parsed.data.sequence;
       setEvents((current) => [...current, parsed.data]);
       handle(parsed.data);
     });
     source.addEventListener("end", () => {
+      ended.current = true;
       setState("ended");
       source.close();
     });
     source.onerror = () => setState((current) => (current === "ended" ? current : "reconnecting"));
     return () => source.close();
-  }, [workspaceId, runId]);
+  }, [workspaceId, runId, running]);
 
   return { events, state };
 }

@@ -31,6 +31,7 @@ resume, and the exact next step. Update it (tick boxes, "Current state", "Next s
 - [x] Browser capability and job applications: Playwright + resumes, approval of answers and submits (ADR 0014)
 - [x] Windows desktop: PowerShell variant of DESKTOP, tools follow the runner's platform (ADR 0015)
 - [x] Voice shortcut: `dostack hotkey` + web shortcut, address agents by name, jev picks otherwise (ADR 0016)
+- [x] DoStack for Mac: Electron app (`apps/desktop`), `.dmg`, voice notch (ADR 0017). Windows app comes later.
 
 Work one phase at a time. A phase is done only when its acceptance criteria are met and checks have actually run.
 
@@ -43,6 +44,8 @@ Work one phase at a time. A phase is done only when its acceptance criteria are 
 - `apps/worker`: Nest standalone context (no HTTP). BullMQ consumer, `runs/` (engine, executor, planner, sweeper,
   locks) and `capabilities/` (general, desktop, github, claude-code, runner dispatch). Long-running work goes here.
 - `apps/web`: Next.js App Router + Chakra v3. Theme tokens are in `src/theme`. Feature code lives in `src/features/<x>/{api,components}`.
+- `apps/desktop`: DoStack for Mac (Electron, ADR 0017). Main process in `src/main`, the bridge in `src/preload`;
+  esbuild bundles both (`scripts/build.mjs`). The notch UI is the web page `/notch` (`features/voice/notch`).
 - `cli`: Python (uv, Typer, httpx, Rich, pydantic). API client only, never direct DB access. `runner/` holds the
   local runner (tools mirror the worker's desktop/Claude Code tools).
 - `packages/contracts`: zod schemas shared across apps. Mirror any change in `specs/openapi.yaml` and the CLI models.
@@ -90,6 +93,10 @@ cd cli && uv run ruff check . && uv run mypy src tests && uv run pytest
   (owner's call, ADR 0013: they run at once, guarded by title/organizer checks).
   Only `run_applescript` is `ownerCanTrust` (skips approval when the workspace owner enables "Run Mac scripts without
   asking"); never mark GitHub posts, Claude Code or `run_powershell` that way. Tool results must say what actually happened.
+- Desktop file tools (ADR 0017): `list_folder` / `find_files` / `read_file` are `read` (home folder only, never
+  hidden folders, ~/Library, ~/AppData, keys or passwords); deleting is only `move_to_trash` (`outward`, lists
+  every item, Trash not rm, never a top-level folder). Never delete through scripts. `take_screenshot` is
+  `local` (new PNG in home, never overwrites) and checks Screen Recording first, naming the app to allow.
 - Desktop and Claude Code tools must exist in both the worker (`capabilities/`) and the Python runner
   (`cli/src/agentos_cli/runner/tools.py`); keep names in `RUNNER_TOOLS` (contracts) in sync.
 - Windows (ADR 0015): DESKTOP has a Mac and a Windows variant (`desktopCapabilityFor`); always resolve it with
@@ -184,5 +191,21 @@ cd cli && uv run ruff check . && uv run mypy src tests && uv run pytest
 - Follow-ups (`previousRun`) must never mix requests: same agent, recent, and judged a continuation by jev
   (`continues_previous`); otherwise drop `run.previous` before planning and prompting. Never show planner
   step keys to people (number the steps).
+- DoStack for Mac (ADR 0017): the app shows the web app; desktop-only behavior goes through
+  `desktopBridge()` (`lib/desktop.ts`) and must do nothing in a browser. Pages talk to the main process only
+  over `DESKTOP_CHANNELS` (contracts `desktop-bridge.ts`, zod-free so the preload stays tiny); the main
+  process checks each sender (main window, notch, or connect screen) and validates payloads (contracts
+  `desktop.ts`). Keep the Electron security settings (context isolation, sandbox, fuses, origin-checked
+  permissions: microphone audio-only, nothing else), and never give pages Node or new windows. Window chrome
+  CSS keys off `html[data-desktop="mac"]` (set by the theme script from the user agent before first paint).
+  The notch reuses `VoiceController`; its own rules live in `NotchController`. While open it always listens
+  and is one flow (`continuous` targets): later speech steers or **continues** the session's run (message
+  with `continue: true`: SUCCEEDED/FAILED → QUEUED, the worker adds a follow-up step) instead of starting
+  new runs; only "stop" or naming another agent starts one. Cancelled/timed-out runs never move again.
+  The shortcut is held to talk (ADR 0017 amendment): `native/hotkey.swift` (Carbon, exclusive, no extra
+  permissions) reports `down`/`up` → `NotchController.press/release` (≥ 350 ms held = push-to-talk; a tap =
+  hands-free). Audio passes the Silero VAD gate (`features/voice/vad`); a gate failure must send everything,
+  never drop speech. Keep `hotkey.swift`'s output words and `HeldHotkey` in sync. Electron is pinned; Playwright's Electron launcher stalls with it, so end-to-end tests use
+  `apps/desktop/test/cdp.ts`. A `.dmg` for people needs a Developer ID + notarization (ad hoc is for testing).
 - Chakra slot-recipe overrides must use the full anatomy (`@chakra-ui/react/anatomy`), or unlisted slots lose styles.
 - Don't reuse SVG `<defs>` ids in components rendered more than once (a hidden copy breaks the others). Use CSS gradients.

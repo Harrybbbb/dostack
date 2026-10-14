@@ -1,0 +1,206 @@
+/* The connect screen: the web app's canvas, a centered grouped card, the system font and controls. */
+:root {
+  color-scheme: light dark;
+  --canvas: #f5f5f7;
+  --surface: #ffffff;
+  --text: #111113;
+  --muted: rgba(60, 60, 67, 0.72);
+  --field: rgba(118, 118, 128, 0.12);
+  --separator: rgba(60, 60, 67, 0.18);
+  --accent: #007aff;
+  --error: #ff3b30;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px -12px rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #09090b;
+    --surface: #1c1c1f;
+    --text: #f5f5f7;
+    --muted: rgba(235, 235, 245, 0.62);
+    --field: rgba(118, 118, 128, 0.24);
+    --separator: rgba(84, 84, 88, 0.6);
+    --accent: #0a84ff;
+    --error: #ff453a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.7);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--canvas);
+  color: var(--text);
+  font:
+    13px/1.45 -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "Helvetica Neue",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* The hidden title bar: the top strip still drags the window. */
+.drag {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 52px;
+  app-region: drag;
+}
+
+.card {
+  width: min(420px, 100%);
+  padding: 32px 28px 20px;
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+  animation: rise 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mark {
+  width: 40px;
+  height: 40px;
+  color: var(--text);
+}
+
+h1 {
+  margin: 14px 0 6px;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.lede {
+  margin: 0 0 22px;
+  color: var(--muted);
+}
+
+form {
+  text-align: left;
+}
+
+label {
+  display: block;
+  margin: 0 0 6px 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+input {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  user-select: text;
+  outline: none;
+  transition: box-shadow 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+input:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+input[aria-invalid="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--error) 70%, transparent);
+}
+
+.error {
+  margin: 8px 2px 0;
+  color: var(--error);
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+button {
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font: inherit;
+  font-weight: 500;
+  cursor: default;
+  transition:
+    transform 140ms cubic-bezier(0.2, 0, 0, 1),
+    filter 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+
+button:disabled {
+  opacity: 0.5;
+}
+
+.primary {
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+}
+
+.primary:hover {
+  filter: brightness(1.08);
+}
+
+.secondary {
+  border: 0.5px solid var(--separator);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.secondary:hover {
+  filter: brightness(0.97);
+}
+
+.version {
+  margin: 20px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+
+  button,
+  input {
+    transition: none;
+  }
+}

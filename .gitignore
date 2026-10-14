@@ -21,3 +21,9 @@ __pycache__/
 
 .DS_Store
 packages/db/src/generated/
+
+# DoStack for Mac: packaged builds and end-to-end screenshots
+apps/desktop/release/
+apps/desktop/test-results/
+apps/web/public/voice/vad/ort-*.wasm
+apps/desktop/build/native/

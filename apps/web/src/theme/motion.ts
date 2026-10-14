@@ -32,8 +32,10 @@ export const springs = {
   smooth: { type: "spring", stiffness: 380, damping: 34, mass: 0.9 },
   /** Entrances. */
   gentle: { type: "spring", stiffness: 240, damping: 30, mass: 1 },
-  /** Celebratory pops (a check mark landing, a code appearing). The only spring allowed to overshoot. */
+  /** Celebratory pops (a check mark landing, a code appearing). Overshoots visibly. */
   pop: { type: "spring", stiffness: 460, damping: 20, mass: 0.8 },
+  /** The Mac app's voice notch growing out of the hardware notch and back: a barely-there settle. */
+  morph: { type: "spring", stiffness: 380, damping: 30, mass: 0.85 },
 } as const;
 
 export const cssEasing = (curve: readonly number[]) => `cubic-bezier(${curve.join(", ")})`;

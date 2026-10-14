@@ -50,9 +50,12 @@ describe("classifyUtterance", () => {
     expect(classifyUtterance(text).kind).toBe("reject");
   });
 
-  it.each(["um", "uh.", "okay", "a", "  "])("ignores filler %j", (text) => {
-    expect(classifyUtterance(text)).toEqual({ kind: "ignore" });
-  });
+  it.each(["um", "uh.", "okay", "a", "  ", "Okay. Okay.", "uh, hello?", "Hello? Hello."])(
+    "ignores filler %j",
+    (text) => {
+      expect(classifyUtterance(text)).toEqual({ kind: "ignore" });
+    },
+  );
 
   it.each(["stop the music", "open chrome", "cancel my 3pm meeting"])("treats %j as an instruction", (text) => {
     expect(classifyUtterance(text)).toEqual({ kind: "say", text });

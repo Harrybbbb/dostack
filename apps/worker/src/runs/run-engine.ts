@@ -32,6 +32,8 @@ export interface EngineConfig {
   maxParallelTasks: number;
   /** How often to check for cancellation and the deadline while tasks execute. */
   watchIntervalMs: number;
+  /** How long planning may take before the request runs as one step; PLAN_TIMEOUT_MS if unset. */
+  planTimeoutMs?: number;
 }
 
 type StopReason = "cancel" | "timeout";
@@ -40,6 +42,8 @@ type StopReason = "cancel" | "timeout";
 export const FOLLOW_UP_WINDOW_MS = 10 * 60_000;
 /** The jev question that decides whether a request really continues the previous one. */
 const CONTINUES = "continues_previous";
+/** Planning never holds a run up longer than this; past it the request runs as one step. */
+export const PLAN_TIMEOUT_MS = 6_000;
 const AGENT = "agent";
 /** jev must be at least this sure before a request that named no agent goes to another one (ADR 0016). */
 export const AGENT_CONFIDENCE = 0.5;
@@ -129,8 +133,15 @@ export class RunEngine {
       }
       if (row.status === "QUEUED") {
         const now = Date.now();
-        const started = await this.store.transition(run, "PLANNING", {
-          data: { startedAt: new Date(now), deadlineAt: new Date(now + this.config.runTimeoutMs) },
+        // Straight to running: most requests are one step (a question is answered right away), and choosing
+        // the agent and approach is part of the work, not a separate "planning" stage people wait through.
+        // A continued run (ADR 0017) keeps when it first started; its new step gets a fresh deadline.
+        const started = await this.store.transition(run, "RUNNING", {
+          data: {
+            startedAt: row.startedAt ?? new Date(now),
+            deadlineAt: new Date(now + this.config.runTimeoutMs),
+            remainingMs: null,
+          },
         });
         if (!started) return;
       }
@@ -144,6 +155,7 @@ export class RunEngine {
 
       if ((await this.prisma.task.count({ where: { runId } })) === 0) await this.planRun(run, chat);
       latency.mark("planned");
+      // Runs queued before this change (or resumed mid-plan) may still be in PLANNING.
       if ((await this.store.status(runId)) === "PLANNING") {
         await this.store.transition(run, "RUNNING");
       }
@@ -327,12 +339,24 @@ export class RunEngine {
     // split into steps it loses its place, and a planner tends to add work nobody asked for (research
     // write-ups, trackers, cold emails). It runs as one step.
     if (routing.multiStep && acting.length > 1 && routing.capability !== "BROWSER") {
-      const planned = await plan(input, chat);
-      await this.store.addUsage(run.id, "openai", planned.usage);
-      // Steps only pay off when they use different capabilities (or can run in parallel across them).
-      // A plan that stays within one capability runs faster as one task: one tool loop, no summary call.
-      if (planned.tasks && new Set(planned.tasks.map((t) => t.capability)).size > 1) tasks = planned.tasks;
-      else if (planned.tasks?.[0]) tasks = [{ ...tasks[0]!, capability: planned.tasks[0].capability }];
+      // Planning is a short structured answer: the fast model writes it in about a second, where the main
+      // reasoning model took 7–21 s (measured) for plans that were mostly one step anyway. Capped, so a slow
+      // answer never holds the run up: without a plan it runs as one step, which most requests are.
+      try {
+        const planned = await plan(
+          input,
+          this.extras.actionChat ?? chat,
+          AbortSignal.timeout(this.config.planTimeoutMs ?? PLAN_TIMEOUT_MS),
+        );
+        await this.store.addUsage(run.id, "openai", planned.usage);
+        // Steps only pay off when they use different capabilities (or can run in parallel across them).
+        // A plan that stays within one capability runs faster as one task: one tool loop, no summary call.
+        if (planned.tasks && new Set(planned.tasks.map((t) => t.capability)).size > 1) tasks = planned.tasks;
+        else if (planned.tasks?.[0]) tasks = [{ ...tasks[0]!, capability: planned.tasks[0].capability }];
+      } catch (error) {
+        this.logger.warn({ runId: run.id, err: error }, "Planning was slow or failed; running as one step");
+        await this.store.emit(run, "log", { level: "info", message: "Ran as one step: planning took too long." });
+      }
     }
 
     await this.createTasks(run, tasks, routing.tier);
@@ -828,7 +852,7 @@ export class RunEngine {
         messages: [
           {
             role: "system",
-            content: `Tell the user the outcome in a few sentences of plain everyday language. Lead with the results themselves (the answers, what was created or changed), not a description of the process. If a later step is a follow-up the person asked for while the run was going, its result is what they want most. Mention anything that failed or was skipped.\n\n${CONFIDENTIALITY}`,
+            content: `Tell the user the outcome in a few sentences of plain everyday language. Lead with the results themselves (the answers, what was created or changed), not a description of the process. If a later step is a follow-up the person asked for while the run was going, its result is what they want most. Mention anything that failed or was skipped; when everything worked, don't say so.\n\n${CONFIDENTIALITY}`,
           },
           { role: "user", content: `Objective: ${run.objective}\n\nSteps:\n${steps}` },
         ],

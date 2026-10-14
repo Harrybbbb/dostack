@@ -48,7 +48,9 @@ def test_bare_stop_stops(text: str) -> None:
     assert classify(text).kind == "stop"
 
 
-@pytest.mark.parametrize("text", ["um", "uh.", "okay", "a", "  "])
+@pytest.mark.parametrize(
+    "text", ["um", "uh.", "okay", "a", "  ", "Okay. Okay.", "uh, hello?", "Hello? Hello."]
+)
 def test_filler_is_ignored(text: str) -> None:
     assert classify(text).kind == "ignore"
 

@@ -41,6 +41,8 @@ const taskStateSchema = z.object({
   executing: z.string().optional(),
   /** Run messages (interrupts) already handed to this step. */
   seenMessages: z.array(z.string()).default([]),
+  /** The step was told once to try with its tools before answering (TRY_FIRST). */
+  pushed: z.boolean().optional(),
   /** Calls the fast path chose for this step (fast-path.ts); turned into the step's first turn when it starts. */
   preset: z.array(toolCallSchema).optional(),
   /** How much thinking this step gets (tiers.ts); missing means careful. */
@@ -169,6 +171,13 @@ const AFTER_FAILURE =
 /** Said once a step is close to its limits, so it finishes the item in hand and reports instead of failing. */
 export const WRAP_UP =
   "You're close to the usage limit for this task. Don't start anything new: finish the item you're on only if it takes one or two more actions, then reply without calling tools: say what you did and what's left, so the person can continue later.";
+/**
+ * Said once when a step of a capability that acts would finish without having used any tool: it may be
+ * answering from what earlier runs did (memory, recent runs) instead of doing the work. Facts decide here
+ * (were tools used?), not a judgment, and it asks only once.
+ */
+export const TRY_FIRST =
+  "You haven't used any tool in this run yet. If the request asks you to do something or to look something up on the computer, do it now with the tools: what earlier runs did or couldn't do is history, and things change (permissions get granted, files change). Only if no tool can help, give your answer again.";
 const FINAL =
   "Stop here: the usage limit for this task is reached. Without calling tools, tell the person what you did and what's left.";
 const STOPPED_EARLY = "(Stopped early: this run reached its usage limit. Say “continue” to pick up where it left off.)";
@@ -472,6 +481,14 @@ export class TaskExecutor {
       if (!message.toolCalls?.length) {
         // Something the person said while this answer was being written still needs handling.
         if (await this.deliverMessages(run, task, state)) continue;
+        // A step meant to act that never did anything: give it one push to actually try.
+        const acted = state.messages.some((m) => m.role === "assistant" && m.toolCalls?.length);
+        if (!acted && !state.pushed && task.capability !== "GENERAL" && tools.length > 0) {
+          state.pushed = true;
+          state.messages.push({ role: "user", content: TRY_FIRST });
+          await this.save(task.id, state);
+          continue;
+        }
         return { kind: "succeeded", output: redactInternals(message.content?.trim() || "Done.") };
       }
       for (const call of message.toolCalls) {

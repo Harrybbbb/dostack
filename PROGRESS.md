@@ -4,7 +4,7 @@
 > `IMPLEMENTATION_SPEC.md`. This file says where the project stands and exactly what to do next. Keep it
 > updated at the end of every phase (tick boxes, update "Current state" and "Next step").
 
-_Last updated: 2026-10-07 · Status: **all phases (0–7) complete, plus the UI refresh (ADR 0007) and memory / interrupts / voice (ADR 0010)**; changes are uncommitted (the user commits)._
+_Last updated: 2026-10-11 · Status: **all phases (0–7) complete, plus the UI refresh (ADR 0007), memory / interrupts / voice (ADR 0010) and DoStack for Mac with the voice notch (ADR 0017)**; changes are uncommitted (the user commits)._
 
 ---
 
@@ -396,6 +396,82 @@ agents are a name + description; runtime is OpenAI + jev with built-in desktop /
 - [x] Checks: unit (contracts, web, CLI incl. a real macOS hot key registration), integration (API + worker,
       jev pick). **Not yet pressed by a person**: the panel and the real shortcut — see Next step.
 
+### ✅ DoStack for Mac + the voice notch (DONE, 2026-10-11, ADR 0017)
+
+- [x] `apps/desktop` (Electron 44.4.5, esbuild bundle, no runtime `node_modules`): the web app in a Mac window
+      (hidden title bar, traffic lights over the sidebar via `html[data-desktop="mac"]`, close hides, remembered
+      frame, native menus with Go ⌘1–5 / Settings ⌘, / Change Server…, right-click menu with spelling, menu bar
+      icon with Talk to an Agent + Open at Login, single instance, chrome follows light/dark). Connect screen
+      (`dostack-app://local/connect.html`) when the server is unreachable or to change it (https except on this Mac).
+- [x] Security: context isolation, sandbox, fuses (no run-as-node / inspect / NODE_OPTIONS, asar integrity,
+      cookie encryption), microphone for DoStack's origin only (audio), no new windows/webviews, other links open
+      in the browser, Google sign-in stays in the window (ADR 0013). Bridge only on DoStack's origin; every IPC
+      message sender-checked and zod-validated (contracts `desktop.ts`, zod-free `desktop-bridge.ts`).
+- [x] Voice notch: transparent non-activating panel over the hardware notch (exact size from `NSScreen` via JXA;
+      drawn notch on other displays), click-through outside the shape, ⌃⌥⌘D global shortcut (or the menu bar
+      icon, or ⌘K in the window). Web page `/notch` + `NotchController` (reuses `VoiceController`; follows the run
+      over SSE; Approve/Reject/Open/Stop; compact strip while a run works quietly; CLI launcher timings).
+- [x] Fixed while testing: notch audio stayed suspended without a click (`autoplayPolicy` + `resume()`),
+      StrictMode effect cleanup detached the controller (now `connect()`), sign-in lost on restart (cookies
+      flushed after navigation and before quit; SIGTERM quits cleanly), hydration mismatch on `/notch`, the
+      custom-scheme page's "null" origin (`isLocalPage`), and the drawn window chrome on sign-in inside the app.
+- [x] `.dmg`/`.zip` (`pnpm --filter @agentos/desktop dist:mac`), ad-hoc signed without a Developer ID; Developer
+      ID + notarization picked up from `CSC_*` / `APPLE_*`. Icons from the logo (`scripts/make-icons.mjs`).
+      **Built: Apple silicon** (`release/DoStack-0.1.0-arm64.dmg`). The Intel build is configured but wasn't
+      built: its Electron download from GitHub stalled (network); rerun `dist:mac`.
+- [x] Checks: contracts 88, web 108, desktop 16 unit tests; end-to-end (`test:e2e`): real app + real speech service
+      with a synthesized voice: sign in, window chrome, "What is the capital of France?" → run → "Done … Paris" →
+      Open → run page → notch folds away. Packaged app: signature valid, Info.plist mic text, fuses read back,
+      launches and loads both windows. Web in a browser unchanged (desktop + 375px, console clean).
+- [x] One flow (ADR 0017 amendment, after the owner's first real use: pauses had split one request into
+      several runs, and "Okay. Okay." started one): while open, the notch always listens (reconnects when the
+      speech session ends), and everything said steers or **continues** the session's run (`continue: true`
+      on run messages; SUCCEEDED/FAILED → QUEUED; the worker adds a follow-up step). Only "stop" or naming
+      another agent starts a new run. Repeated fillers ignored (contracts + CLI). The notch shows the newest
+      step's answer; the run page reconnects when a finished run starts again. Summaries no longer add
+      "nothing failed". Checks: contracts 93, web 112, worker 224 + integration 59, api integration 92, CLI 198,
+      desktop end to end: "What is the capital of France?", 16 s pause, "And what about Japan?" → one run, two
+      steps, notch shows "Japan's capital is Tokyo." and is still listening.
+- [x] Agents see the computer's files (ADR 0017 amendment): `list_folder`, `find_files` (incl. Git
+      repositories), `read_file` run at once; `move_to_trash` asks first (exact items, Finder Trash, never a
+      top-level folder). Worker + Python runner + `RUNNER_TOOLS`; `items` shown on approvals. Approvals from any
+      run pop up in the notch (Approve / Reject / Open, mic off). Runs go QUEUED → RUNNING (no "Planning" for
+      one-step requests); the run page shows steps only when there are several. Verified live in a scratch
+      folder: "how many git repositories…" → looked and answered (2 repos, 3 folders, 2 files), RUNNING →
+      SUCCEEDED; "delete notes.txt" → approval in the notch → Reject → file kept, honest summary.
+- [x] Hold to talk + speech gate (ADR 0017 amendment, 2026-10-12; the owner chose hold-to-talk + Silero over
+      always-listening + Picovoice): Carbon helper `native/hotkey.swift` (down/up, exclusive, no extra permissions,
+      universal binary, tap-only fallback); `NotchController.press/release`; Silero VAD v5 in the notch page
+      (onnxruntime-web 1.30.0, wasm) gating audio with pre-roll/hangover; `keepalive` client message; CSP
+      `'wasm-unsafe-eval'`. Checks: desktop unit (incl. the real helper registering exclusively), web voice 40,
+      end to end: held "What is the capital of France?" → let go → Paris; held "And what about Japan?" → same run
+      → Tokyo, with fewer than 75% of the held audio sent. Measured: 8 s of loud noise → 0 chunks sent.
+- [x] Speed (ADR 0017 amendment, 2026-10-12): planner on the fast model with a 6 s cap and GENERAL not counted
+      as a capability (real runs had waited 7–21 s for one-step plans); notch listens on socket open (press →
+      listening 2.1 s → 0.13 s; first press 0.3 s); finishing on release when the last words are final (`end`
+      on transcripts; let go → run 0.49 → 0.11 s); steering batched per pause/release; startup warm-up.
+- [x] Screenshots (ADR 0017 amendment, 2026-10-12): `take_screenshot` (window or screen, no approval, never
+      overwrites, permission checked with the app named), worker + runner; agents must try before saying
+      something can't be done. Live: "Take a screenshot of my notes and save it on desktop" → tool ran at once,
+      reported that Terminal (which runs `pnpm dev`) lacks Screen Recording. Real captures verified in tests.
+- [x] The tool now requests Screen Recording when missing (so Terminal appears in the list), and acting steps
+      that never used a tool get one push to try (the "answered from memory" bug: tests + live, the
+      screenshot run now calls the tool). Worker integration 62.
+- [x] Recovery (2026-10-12): closing the Terminal that ran the dev app killed the shortcut helper (SIGHUP) and
+      left the notch unloaded (server down), so the shortcut did nothing. Now: the helper ignores SIGHUP and is
+      restarted if it stops; the notch retries loading; the connect screen goes back to DoStack when it answers;
+      the window reloads after any page exit. Verified: server down → up, then SIGHUP → app, helper and pages
+      recover and the shortcut stays registered.
+- [ ] Allow Screen Recording for Terminal (the worker's host in development), restart Terminal + `pnpm dev`,
+      then retry the screenshot.
+- [ ] **Hold-to-talk with the real keyboard** needs a person: press and hold ⌃⌥⌘D, speak, let go.
+- [ ] Seen again 2026-10-12: with planning skipped, a DESKTOP step answered "what files are in …" from the
+      previous run's summary without looking (missed a file). Same root cause as below.
+- [ ] Found while checking: a DESKTOP step claimed "I opened Notes and wrote an essay" with no actions at all
+      (one model call, no tool calls). Agents must not claim actions no tool confirmed; needs a guard.
+- [ ] **Not yet seen by a person**: the notch over the real menu bar, click-through, and the real microphone
+      prompt (automated screenshots can't capture other apps' screen) — see Next step.
+
 ### Upcoming (requested 2026-10-07, in this order)
 
 - [ ] Local triggers (#9): watchers on the runner start runs (a file lands in a folder, an app opens, login).
@@ -484,7 +560,10 @@ agents are a name + description; runtime is OpenAI + jev with built-in desktop /
 - **Claude Code on this Mac** refuses headless use ("organization has disabled Claude subscription access…");
   set `ANTHROPIC_API_KEY` in `.env` (passed only to Claude Code) or enable access.
 - **`.claude/launch.json`:** `agentos-dev` (`pnpm dev`) and `agentos-dev-no-worker` (everything but the worker).
-- **Last verified checks (all passing, 2026-10-04 after ADR 0011):** `pnpm lint`, `pnpm typecheck`, `pnpm test`
+- **Last verified checks (2026-10-11 after ADR 0017):** `pnpm format:check` (only README.md, which was already
+  unformatted), `pnpm lint`, `pnpm typecheck`, `pnpm test` (contracts 88, db 4, web 108, desktop 16, worker 224,
+  api 74), `pnpm build`, desktop `test:e2e` (2), `dist:mac:arm64`. Integration tests and the CLI were not rerun (untouched).
+- **Earlier verified checks (all passing, 2026-10-04 after ADR 0011):** `pnpm lint`, `pnpm typecheck`, `pnpm test`
   (db 4, contracts 69, worker 84, api 71, web 85), integration (api 80, worker 41), `pnpm build`, `prettier --check .`;
   CLI ruff + format + mypy + pytest (148). A live voice run with a real microphone was not repeated.
 - **Previously verified (2026-10-02 after ADR 0010):** `pnpm format:check`, `pnpm lint`,
@@ -511,18 +590,19 @@ If `pnpm dev` fails with `EADDRINUSE`, a stale dev server is running:
 
 ## 5. Key decisions (read the ADRs before changing these)
 
-| Topic           | Decision                                                                                                                                   | Where                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
-| Foundation      | Prisma pinned 7.10.0 (npm `latest` is an RC); TS 5.9; vitest + unplugin-swc for Nest                                                       | ADR 0001                    |
-| Auth            | Better Auth inside NestJS; Better Auth owns identity, **we own tenancy**; CLI = RFC 8628 device flow; tokens are normal revocable sessions | ADR 0002                    |
-| Browser traffic | Next.js rewrites `/v1/*` to the API (same-origin cookies, no CORS)                                                                         | ADR 0002                    |
-| Spec deviations | `/v1/auth/cli/device/start                                                                                                                 | poll`→`/v1/auth/device/code | token`; logout = `/v1/auth/sign-out`; no refresh endpoint (sessions renew on use) | `specs/openapi.yaml` |
-| Security        | Better Auth's list/revoke-session routes disabled (they need raw tokens in the browser); `/v1/me/sessions` by id instead                   | `docs/security.md`          |
-| UI              | Apple/iOS-inspired design language, `motion` springs; supersedes spec §10A visual direction                                                | ADR 0003                    |
-| UI refresh      | Light + dark tokens, one motion system (`theme/motion.ts`), adaptive pointer, ⌘K palette                                                   | ADR 0007                    |
-| Agents          | Versioned snapshots (instructions + JSONB config); strict shared zod schema; static catalogs; PATCH replaces config; archive not delete    | ADR 0004                    |
-| Latency         | Deterministic fast path for clear desktop commands; plan only across acting capabilities; streamed tool calls start early                  | ADR 0011                    |
-| Windows         | DESKTOP variant per platform (tools follow the runner's platform); one shared `windows.ps1`; PowerShell always asks                        | ADR 0015                    |
+| Topic           | Decision                                                                                                                                            | Where                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Foundation      | Prisma pinned 7.10.0 (npm `latest` is an RC); TS 5.9; vitest + unplugin-swc for Nest                                                                | ADR 0001                    |
+| Auth            | Better Auth inside NestJS; Better Auth owns identity, **we own tenancy**; CLI = RFC 8628 device flow; tokens are normal revocable sessions          | ADR 0002                    |
+| Browser traffic | Next.js rewrites `/v1/*` to the API (same-origin cookies, no CORS)                                                                                  | ADR 0002                    |
+| Spec deviations | `/v1/auth/cli/device/start                                                                                                                          | poll`→`/v1/auth/device/code | token`; logout = `/v1/auth/sign-out`; no refresh endpoint (sessions renew on use) | `specs/openapi.yaml` |
+| Security        | Better Auth's list/revoke-session routes disabled (they need raw tokens in the browser); `/v1/me/sessions` by id instead                            | `docs/security.md`          |
+| UI              | Apple/iOS-inspired design language, `motion` springs; supersedes spec §10A visual direction                                                         | ADR 0003                    |
+| UI refresh      | Light + dark tokens, one motion system (`theme/motion.ts`), adaptive pointer, ⌘K palette                                                            | ADR 0007                    |
+| Agents          | Versioned snapshots (instructions + JSONB config); strict shared zod schema; static catalogs; PATCH replaces config; archive not delete             | ADR 0004                    |
+| Latency         | Deterministic fast path for clear desktop commands; plan only across acting capabilities; streamed tool calls start early                           | ADR 0011                    |
+| Windows         | DESKTOP variant per platform (tools follow the runner's platform); one shared `windows.ps1`; PowerShell always asks                                 |
+| Mac app         | Electron shell around the web app (server URL configurable); voice notch = web page `/notch` in a non-activating panel; `.dmg` via electron-builder | ADR 0017                    | ADR 0015                                                                          |
 
 ## 6. Known gaps / backlog
 
@@ -540,6 +620,12 @@ If `pnpm dev` fails with `EADDRINUSE`, a stale dev server is running:
   into `.env.example` (removed on 2026-10-02; rotate them).
 
 ## 7. Next step
+
+- After ADR 0017: `pnpm --filter @agentos/desktop start` (with `pnpm dev` running), sign in, then press ⌃⌥⌘D
+  in another app and say "Desktop agent, open Notes". Check the notch sits on the hardware notch, the app
+  you were in keeps focus, clicks beside the notch reach the app below, and Approve/Open work. Then install
+  `release/DoStack-0.1.0-arm64.dmg` (System Settings › Privacy & Security › Open Anyway, since it's ad hoc).
+  To ship: a Developer ID + notarization, a hosted DoStack for `DOSTACK_APP_URL`, then auto-update.
 
 - After ADR 0016: run `cd cli && uv run dostack hotkey`, press ⌃⌥⌘D in any app and say "Desktop agent,
   open Notes", then just "play some music" (jev picks the agent). Check the panel appears at the top, your app

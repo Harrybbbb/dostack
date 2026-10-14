@@ -11,3 +11,4 @@ export * from "./runners";
 export * from "./redact";
 export * from "./voice";
 export * from "./resume";
+export * from "./desktop";

@@ -21,6 +21,7 @@ machine do desktop and coding work for a hosted DoStack.
 | `apps/worker`        | Run engine (Nest standalone context): queue consumer, OpenAI + jev, capabilities.  |
 | `packages/db`        | Prisma schema, migrations, generated client, and helpers shared by API and worker. |
 | `apps/web`           | Next.js + Chakra UI v3 dashboard.                                                  |
+| `apps/desktop`       | DoStack for Mac (Electron): the web app in a Mac window, plus the voice notch.     |
 | `cli`                | Python CLI (`dostack`), a pure API client managed with uv.                         |
 | `packages/contracts` | Shared zod schemas for cross-app contracts.                                        |
 | `packages/config`    | Shared TypeScript and ESLint configuration.                                        |
@@ -106,7 +107,14 @@ pnpm format:check
 
 CI (`.github/workflows/ci.yml`) runs all of these, plus a gitleaks secret scan.
 
+## DoStack for Mac
+
+`pnpm --filter @agentos/desktop start` opens the Mac app against your local DoStack; press ⌃⌥⌘D anywhere to
+talk to an agent from the notch. `pnpm --filter @agentos/desktop dist:mac` builds the `.dmg`. See
+[apps/desktop/README.md](apps/desktop/README.md).
+
 More detail: [docs/development.md](docs/development.md) ·
 [docs/architecture.md](docs/architecture.md) · [docs/security.md](docs/security.md) ·
 [cli/README.md](cli/README.md)
+
 # dostack

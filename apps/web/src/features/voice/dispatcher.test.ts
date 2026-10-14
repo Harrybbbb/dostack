@@ -197,3 +197,56 @@ describe("VoiceDispatcher", () => {
     });
   });
 });
+
+describe("VoiceDispatcher in one flow (the voice notch, ADR 0017)", () => {
+  function flow(status: RunStatus) {
+    const { api, dispatcher, target } = setup("r1", status);
+    target.continuous = true;
+    return { api, dispatcher, target };
+  }
+
+  it("collects what's said, then continues the session's finished run instead of starting a new one", async () => {
+    for (const status of ["SUCCEEDED", "FAILED"] as const) {
+      const { api, dispatcher } = flow(status);
+      // Each phrase is held until the person pauses (no message per half-sentence)…
+      expect(await dispatcher.handle("and write an essay")).toEqual({ kind: "new", text: "and write an essay" });
+      expect(api.sendMessage).not.toHaveBeenCalled();
+      // …then the whole thing goes to the run.
+      expect(await dispatcher.start("and write an essay about cows")).toEqual({
+        kind: "sent",
+        runId: "r1",
+        text: "and write an essay about cows",
+        continued: true,
+      });
+      expect(api.sendMessage).toHaveBeenCalledWith("w", "r1", "and write an essay about cows", { continue: true });
+      expect(api.startRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it("steers a run that is still going with one message, and continues one that just finished", async () => {
+    const going = flow("RUNNING");
+    expect(await going.dispatcher.start("actually use Safari")).toEqual({
+      kind: "sent",
+      runId: "r1",
+      text: "actually use Safari",
+    });
+    expect(going.api.sendMessage).toHaveBeenCalledWith("w", "r1", "actually use Safari");
+
+    const justDone = flow("RUNNING");
+    justDone.api.sendMessage.mockRejectedValueOnce(new ApiRequestError("Finished.", 409, "RUN_FINISHED"));
+    expect(await justDone.dispatcher.start("and Japan?")).toMatchObject({ kind: "sent", continued: true });
+    expect(justDone.api.sendMessage).toHaveBeenLastCalledWith("w", "r1", "and Japan?", { continue: true });
+  });
+
+  it("starts fresh after a stop, and ignores fillers", async () => {
+    const stopped = flow("CANCELLED");
+    expect(await stopped.dispatcher.handle("open notes")).toEqual({ kind: "new", text: "open notes" });
+    expect(await stopped.dispatcher.start("open notes")).toMatchObject({ kind: "started" });
+    expect(stopped.api.sendMessage).not.toHaveBeenCalled();
+    expect(stopped.api.startRun).toHaveBeenCalledTimes(1);
+
+    const done = flow("SUCCEEDED");
+    expect(await done.dispatcher.handle("Okay. Okay.")).toEqual({ kind: "ignored" });
+    expect(done.api.sendMessage).not.toHaveBeenCalled();
+  });
+});

@@ -17,7 +17,8 @@ import { EmotionRegistry } from "./emotion-registry";
 function redirectToSignIn(error: unknown) {
   if (!isUnauthenticated(error) || typeof window === "undefined") return;
   const { pathname, search } = window.location;
-  if (pathname === "/sign-in" || pathname === "/sign-up") return;
+  // The Mac app's notch shows its own "sign in" prompt instead of becoming a sign-in page.
+  if (pathname === "/sign-in" || pathname === "/sign-up" || pathname === "/notch") return;
   const next = pathname === "/" ? "" : `?next=${encodeURIComponent(pathname + search)}`;
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- full reload drops all cached data of the previous session
   window.location.assign(`/sign-in${next}`);

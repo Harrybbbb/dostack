@@ -58,12 +58,16 @@ export async function route(
         // request with several actions in one capability ("create a folder, open it in VS Code") runs
         // as one step without the planning call.
         effort: TIER_QUESTION,
+        // GENERAL never counts: writing, answering and explaining happen in any step, so "write a poem and
+        // list my files" is one DESKTOP step, not a plan (planning costs seconds the person waits through).
         multi_step: {
           type: "noul",
-          instructions: "Does the objective need more than one of the capabilities listed?",
+          instructions:
+            "Does the objective need two or more of the listed capabilities other than GENERAL? Writing, answering, explaining or suggesting never counts as a capability of its own: every capability can do that.",
           criteria: {
-            true: "Needs two or more different capabilities, e.g. read a GitHub pull request then write a note on the Mac",
-            false: "One capability can do all of it, even if that takes several actions",
+            true: "Needs two or more different acting capabilities, e.g. read a GitHub pull request then create a note on the Mac",
+            false:
+              "One capability can do all of it (plus any writing or answering), even if that takes several actions",
           },
         },
       },
@@ -152,8 +156,10 @@ export function validatePlan(tasks: PlannedTask[], available: Capability[]): str
 export async function plan(
   input: { description: string; objective: string; available: Capability[] },
   chat: ChatModel,
+  signal?: AbortSignal,
 ): Promise<{ tasks: PlannedTask[] | null; usage: TokenUsage }> {
   const { message, usage } = await chat.complete({
+    signal,
     messages: [
       {
         role: "system",

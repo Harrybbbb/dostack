@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <title>Connect to DoStack</title>
+    <link rel="stylesheet" href="connect.css" />
+  </head>
+  <body>
+    <div class="drag" aria-hidden="true"></div>
+    <main class="card" aria-labelledby="title">
+      <svg class="mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <g stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.5 7 7.6 10 13.8 3.8" />
+          <path d="M4.5 14.6h15" />
+          <path d="M4.5 20h9" />
+        </g>
+      </svg>
+      <h1 id="title">Can’t reach DoStack</h1>
+      <p id="lede" class="lede">Check that it’s running and that this Mac is online, then try again.</p>
+      <form id="form" novalidate>
+        <label for="address">DoStack address</label>
+        <input
+          id="address"
+          name="address"
+          type="text"
+          inputmode="url"
+          autocomplete="url"
+          spellcheck="false"
+          autocapitalize="off"
+          placeholder="dostack.example.com"
+          aria-describedby="error"
+          required
+        />
+        <p id="error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="retry" type="button" class="secondary">Try Again</button>
+          <button id="connect" type="submit" class="primary">Connect</button>
+        </div>
+      </form>
+      <p id="version" class="version"></p>
+    </main>
+    <script src="connect.js"></script>
+  </body>
+</html>

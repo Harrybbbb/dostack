@@ -26,6 +26,17 @@ describe("toVoiceMessage", () => {
     });
   });
 
+  it("says where final words end in the audio, and nothing else about timing", () => {
+    const raw = JSON.parse(results("open chrome", true, true)) as Record<string, unknown>;
+    expect(toVoiceMessage(JSON.stringify({ ...raw, start: 1.25, duration: 0.8 }))).toEqual({
+      type: "transcript",
+      text: "open chrome",
+      isFinal: true,
+      speechFinal: true,
+      end: 2.05,
+    });
+  });
+
   it("maps speech events and drops metadata, empty interims and garbage", () => {
     expect(toVoiceMessage(JSON.stringify({ type: "SpeechStarted", timestamp: 1 }))).toEqual({ type: "speech_started" });
     expect(toVoiceMessage(JSON.stringify({ type: "UtteranceEnd", last_word_end: 2 }))).toEqual({

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { type CapabilityDefinition, defineTool, type Tool, ToolError, truncate } from "../types";
+import { findFiles, listFolder, moveToTrash, readFile } from "./browse";
+import { takeScreenshot } from "./screenshot";
 import { createFile, createFolder, openInAppTool, openWithMac, type PathOpener } from "./files";
 import { runAppleScript } from "./osascript";
 import { type DesktopPlatform, desktopPlatform, LOCAL_DESKTOP } from "./platform";
@@ -483,6 +485,8 @@ const windowsHost: DesktopHost = {
 };
 
 const SHARED_INSTRUCTIONS = [
+  "Never say something can't be done, is blocked or failed before trying it with a tool in this run. What earlier runs did or couldn't do (in your context) is history; things change (permissions get granted), so try again.",
+  'You can see the person\'s files: list_folder, find_files and read_file look inside their home folder (Desktop, Documents, Downloads, projects…) right away, without asking. Use them to answer questions about files and folders ("what\'s on my desktop", "how many repositories do I have"); never say you can\'t access the computer\'s files, and never ask which folder when a sensible one is obvious (the Desktop for "my desktop", the home folder for "my computer").',
   "Report only what tool results confirm. If something can't be verified (for example a script with no output), say what you did and that you couldn't confirm the outcome. Never say something happened if a tool didn't show it.",
   "Look before you act: list or read first when it helps you avoid duplicates or mistakes.",
   "When you already know several actions, call them all in one turn, in the order they must happen (e.g. create the folder, then the file in it, then open it): they run one after another, and the rest are skipped if one fails.",
@@ -496,6 +500,8 @@ const MAC_INSTRUCTIONS = [
   `Files and folders: use create_folder / create_file / open_in_app with paths like "~/Desktop/portfolio". "VS Code" is the app "Visual Studio Code". ${NEW_PROJECT}`,
   ...SHARED_INSTRUCTIONS,
   "Opening apps and creating notes or reminders happen right away. Do it directly: you don't need to open an app before creating a note or reminder in it.",
+  "Screenshots: take_screenshot (an app's window, or the whole screen), saved on the Desktop unless asked otherwise; it runs right away. Never take screenshots with scripts or keyboard shortcuts.",
+  "To delete files or folders, use move_to_trash with the exact paths (look first): it asks the person and moves them to the Trash, where they can be put back. Never delete with scripts.",
   "run_applescript is shown to the user for approval; if it is rejected, don't retry it, explain and stop or choose a different approach the user would accept.",
 ].join("\n");
 
@@ -523,6 +529,11 @@ export const MAC_TOOLS: Tool<never>[] = [
   createFolder,
   createFile,
   openInAppTool(openWithMac, '"Visual Studio Code", "Finder", "Safari"'),
+  listFolder,
+  findFiles,
+  readFile,
+  moveToTrash,
+  takeScreenshot,
   runScript,
 ];
 
@@ -535,6 +546,9 @@ export const WINDOWS_TOOLS: Tool<never>[] = [
   createFolder,
   createFile,
   openInAppTool(windowsHost.openPath, '"Visual Studio Code", "File Explorer", "Notepad"'),
+  listFolder,
+  findFiles,
+  readFile,
   runPowerShellTool,
 ];
 

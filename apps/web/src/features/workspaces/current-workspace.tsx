@@ -7,7 +7,8 @@ import { useWorkspaces } from "./api/queries";
 const STORAGE_KEY = "agentos.currentWorkspaceId";
 const listeners = new Set<() => void>();
 
-function readStored(): string | null {
+/** The workspace this browser last chose (shared by the Mac app's windows), if any. */
+export function readStoredWorkspaceId(): string | null {
   try {
     return window.localStorage.getItem(STORAGE_KEY);
   } catch {
@@ -42,7 +43,7 @@ const CurrentWorkspaceContext = createContext<CurrentWorkspaceValue | null>(null
  */
 export function CurrentWorkspaceProvider({ children }: { children: ReactNode }) {
   const query = useWorkspaces();
-  const storedId = useSyncExternalStore(subscribe, readStored, () => null);
+  const storedId = useSyncExternalStore(subscribe, readStoredWorkspaceId, () => null);
   const workspaces = useMemo(() => query.data?.items ?? [], [query.data]);
   const current = workspaces.find((w) => w.id === storedId) ?? workspaces[0];
 

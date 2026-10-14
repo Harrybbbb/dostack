@@ -107,6 +107,8 @@ const APPROVAL_FIELDS: Record<string, string> = {
   lineComments: "Line comments",
   folderPath: "Folder",
   file: "File",
+  // Moving to the Trash (ADR 0017 amendment): every item that will go.
+  items: "Items",
   instructions: "Instructions",
   // Gmail and Google Calendar (ADR 0013): exactly what will be sent or scheduled.
   to: "To",

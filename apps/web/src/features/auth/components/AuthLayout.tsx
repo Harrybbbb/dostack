@@ -94,7 +94,17 @@ export function AuthLayout({
       }}
     >
       <AmbientLight />
-      <Box position="absolute" top="4" right="4" zIndex="1">
+      {/* DoStack for Mac: the window has no title bar, so the top strip drags it. */}
+      <Box
+        aria-hidden
+        display="none"
+        position="absolute"
+        top="0"
+        insetX="0"
+        h="14"
+        css={{ "html[data-desktop='mac'] &": { display: "block", WebkitAppRegion: "drag", appRegion: "drag" } }}
+      />
+      <Box position="absolute" top="4" right="4" zIndex="1" css={{ WebkitAppRegion: "no-drag", appRegion: "no-drag" }}>
         <ThemeToggle />
       </Box>
       <Box position="absolute" top="18%" left="calc(50% - 360px)" display={{ base: "none", lg: "block" }} aria-hidden>
@@ -123,10 +133,12 @@ export function AuthLayout({
           boxShadow="window"
           overflow="hidden"
         >
+          {/* The drawn window chrome; the Mac app already has real traffic lights, so it's hidden there. */}
           <Flex
             align="center"
             h="9"
             px="3.5"
+            css={{ "html[data-desktop='mac'] &": { display: "none" } }}
             borderBottomWidth="0.5px"
             borderColor="separator"
             bgGradient="to-b"

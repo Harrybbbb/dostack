@@ -53,6 +53,11 @@ describe("desktop capability", () => {
       create_folder: "local",
       create_file: "local",
       open_in_app: "local",
+      list_folder: "read",
+      find_files: "read",
+      read_file: "read",
+      move_to_trash: "outward",
+      take_screenshot: "local",
       run_applescript: "outward",
     });
   });
@@ -171,6 +176,9 @@ describe("desktop on Windows (ADR 0015)", () => {
       create_folder: "local",
       create_file: "local",
       open_in_app: "local",
+      list_folder: "read",
+      find_files: "read",
+      read_file: "read",
       run_powershell: "outward",
     });
     expect(windows.instructions).toContain("Windows PC");

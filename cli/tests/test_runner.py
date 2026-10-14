@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -350,3 +351,122 @@ def test_set_volume_reports_the_real_level(monkeypatch: pytest.MonkeyPatch) -> N
     assert calls == [["set", "50"], ["quieter", "10"], ["mute", "10"]]
     with pytest.raises(tools.ToolFailure):
         tools._desktop("set_volume", {"change": "set", "percent": 150})
+
+
+# ── looking at files and the Trash (mirrors the worker's browse.spec.ts) ──
+
+
+@pytest.fixture
+def desktop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    (home / "Desktop/dostack/.git").mkdir(parents=True)
+    (home / "Desktop/dostack/node_modules/dep/.git").mkdir(parents=True)
+    (home / "Desktop/work/api/.git").mkdir(parents=True)
+    (home / "Desktop/.hidden").mkdir(parents=True)
+    (home / "Desktop/notes.txt").write_text("Buy milk\nCall Ada\n")
+    (home / "Desktop/resume.pdf").write_bytes(b"%PDF\0\1")
+    (home / "Desktop/work/api/README.md").write_text("# API\n")
+    (home / "Documents").mkdir()
+    (home / "Documents/id_rsa").write_text("-----BEGIN KEY-----")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+def test_list_folder_marks_repositories_and_hides_hidden_items(desktop: Path) -> None:
+    out = tools.list_folder("~/Desktop")
+    assert "~/Desktop: 2 folders (1 is a Git repository), 2 files (hidden items not shown)." in out
+    assert "- dostack/ (Git repository)" in out
+    assert ".hidden" not in out
+    assert tools.list_folder("~").startswith("~: 2 folders")
+    with pytest.raises(tools.ToolFailure, match="hidden"):
+        tools.list_folder("~/.ssh")
+    with pytest.raises(tools.ToolFailure, match="home folder"):
+        tools.list_folder("/etc")
+
+
+def test_find_files_counts_repositories_and_matches_names(desktop: Path) -> None:
+    repos = tools.find_files("~/Desktop", None, None, "git_repository")
+    assert "Found 2 Git repositories in ~/Desktop" in repos
+    assert "- ~/Desktop/dostack\n- ~/Desktop/work/api" in repos
+    assert "dep" not in repos
+    assert "Found 1 match in ~ " in tools.find_files("~", None, "pdf", "any")
+    assert "- ~/Desktop/work/api/README.md" in tools.find_files("~", "readme", None, "any")
+
+
+def test_read_file_reads_text_and_refuses_binaries_and_secrets(desktop: Path) -> None:
+    assert tools.read_file("~/Desktop/notes.txt") == "~/Desktop/notes.txt (18 B):\nBuy milk\nCall Ada\n"
+    with pytest.raises(tools.ToolFailure, match="isn't a text file"):
+        tools.read_file("~/Desktop/resume.pdf")
+    with pytest.raises(tools.ToolFailure, match="keys"):
+        tools.read_file("~/Documents/id_rsa")
+
+
+def test_move_to_trash_uses_finder_and_never_a_top_level_folder(
+    desktop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trashed: list[str] = []
+
+    def finder(_script: str, args: list[str] | None = None, timeout: float = 30.0) -> str:
+        for path in args or []:
+            trashed.append(path)
+            target = Path(path)
+            if target.is_dir():
+                import shutil
+
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        return str(len(args or []))
+
+    monkeypatch.setattr(tools, "run_applescript", finder)
+    assert tools.move_to_trash(["~/Desktop/notes.txt"]) == (
+        "Moved to the Trash: ~/Desktop/notes.txt. They can be put back from the Trash."
+    )
+    assert trashed == [str(desktop / "Desktop/notes.txt")]
+    with pytest.raises(tools.ToolFailure, match="itself"):
+        tools.move_to_trash(["~/Desktop"])
+    with pytest.raises(tools.ToolFailure, match="nothing was deleted"):
+        tools.move_to_trash(["~/Desktop/missing.txt"])
+
+
+# ── screenshots (mirrors the worker's screenshot.spec.ts) ──
+
+
+def test_take_screenshot_names_files_never_overwrites_and_explains_permission(
+    desktop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "darwin":
+        pytest.skip("Screenshots are Mac-only.")
+    allowed = {"value": True}
+    monkeypatch.setattr(
+        tools,
+        "_probe_windows",
+        lambda app: {"allowed": allowed["value"], "window": 42 if app else None, "owner": app},
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        if command[0] == "/usr/sbin/screencapture":
+            Path(command[-1]).write_bytes(b"\x89PNG")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # tools calls subprocess.run through the module
+    first = tools.take_screenshot(None, "~/Desktop/shot.png")
+    second = tools.take_screenshot("Notes", "~/Desktop/shot.png")
+    assert first == "Saved a screenshot of the screen to ~/Desktop/shot.png."
+    assert second == "Saved a screenshot of Notes to ~/Desktop/shot 2.png."
+    assert calls[0] == ["/usr/sbin/screencapture", "-x", "-m", str(desktop / "Desktop/shot.png")]
+    assert calls[1][:5] == ["/usr/sbin/screencapture", "-x", "-o", "-l", "42"]
+    assert re.match(
+        r"Saved a screenshot of the screen to ~/Desktop/Screenshot .+\.png\.",
+        tools.take_screenshot(None, None),
+    )
+
+    allowed["value"] = False
+    monkeypatch.setattr(tools, "responsible_app", lambda pid=None: "Terminal")
+    with pytest.raises(tools.ToolFailure, match="allowed Terminal to record the screen"):
+        tools.take_screenshot(None, None)
+    with pytest.raises(tools.ToolFailure, match="hidden"):
+        tools.take_screenshot(None, "~/.ssh")

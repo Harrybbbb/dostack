@@ -46,11 +46,17 @@ export function RunInspector({ runId }: { runId: string }) {
   const cancel = useCancelRun(workspaceId ?? "", runId);
   const [confirmCancel, setConfirmCancel] = useState(false);
 
-  const { events, state } = useRunEvents(workspaceId, runId, (event: RunEvent) => {
-    if (workspaceId && REFRESH_ON.has(event.type)) {
-      void queryClient.invalidateQueries({ queryKey: runKeys.detail(workspaceId, runId) });
-    }
-  });
+  const running = run.data ? !isTerminalRunStatus(run.data.status) : true;
+  const { events, state } = useRunEvents(
+    workspaceId,
+    runId,
+    (event: RunEvent) => {
+      if (workspaceId && REFRESH_ON.has(event.type)) {
+        void queryClient.invalidateQueries({ queryKey: runKeys.detail(workspaceId, runId) });
+      }
+    },
+    running,
+  );
 
   if (!workspacePending && !workspace) return <NoWorkspaceState />;
   if (run.isError) {
@@ -83,6 +89,8 @@ export function RunInspector({ runId }: { runId: string }) {
   const canManage = workspace.role !== "MEMBER" || (data.createdBy !== null && data.createdBy.id === me.data?.id);
   const pending = approvals.data?.items.filter((a) => a.status === "PENDING") ?? [];
   const decided = approvals.data?.items.filter((a) => a.status !== "PENDING") ?? [];
+  const steps = tasks.data?.items.length ?? 0;
+  const sidebar = steps > 1 || decided.length > 0;
 
   async function onCancel() {
     try {
@@ -201,69 +209,73 @@ export function RunInspector({ runId }: { runId: string }) {
         ) : null}
 
         <Grid
-          templateColumns={{ base: "minmax(0, 1fr)", lg: "minmax(0, 3fr) minmax(0, 2fr)" }}
+          templateColumns={{
+            base: "minmax(0, 1fr)",
+            lg: sidebar ? "minmax(0, 3fr) minmax(0, 2fr)" : "minmax(0, 1fr)",
+          }}
           gap="6"
           alignItems="start"
         >
           <Panel title="Activity" description="Everything the agent did, in order.">
             <RunActivity events={events} />
           </Panel>
-          <Stack gap="6" minW="0">
-            <Panel title="Steps">
-              {tasks.isPending ? (
-                <Box p="4">
-                  <Skeleton h="10" />
-                </Box>
-              ) : (tasks.data?.items.length ?? 0) === 0 ? (
-                <Text fontSize="sm" color="textMuted" p="4">
-                  {finished ? "No steps ran." : "Planning…"}
-                </Text>
-              ) : (
-                <GroupedList label="Steps">
-                  {tasks.data!.items.map((task, index) => (
-                    <GroupedRow
-                      key={task.id}
-                      wrap
-                      trailing={
-                        <StatusBadge tone={TASK_STATUS[task.status].tone} label={TASK_STATUS[task.status].label} />
-                      }
-                    >
-                      <Text fontSize="sm" fontWeight="medium" lineClamp={2}>
-                        {/* Step numbers, never the planner's internal keys. */}
-                        {tasks.data!.items.length > 1 ? `${index + 1}. ` : ""}
-                        {task.title}
-                      </Text>
-                      <Text fontSize="xs" color="textMuted">
-                        {[
-                          task.startedAt ? formatDuration(task.startedAt, task.finishedAt) : null,
-                          task.dependsOn.length
-                            ? `after ${task.dependsOn.length > 1 ? "steps" : "step"} ${task.dependsOn
-                                .map((id) => {
-                                  const position = tasks.data!.items.findIndex((t) => t.id === id);
-                                  return position >= 0 ? String(position + 1) : "?";
-                                })
-                                .join(", ")}`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </Text>
-                    </GroupedRow>
+          {sidebar ? (
+            <Stack gap="6" minW="0">
+              {/* Steps only when there are several: a one-step run (a question, one action) is just its activity. */}
+              {steps > 1 ? (
+                <Panel title="Steps">
+                  {tasks.isPending ? (
+                    <Box p="4">
+                      <Skeleton h="10" />
+                    </Box>
+                  ) : (
+                    <GroupedList label="Steps">
+                      {tasks.data!.items.map((task, index) => (
+                        <GroupedRow
+                          key={task.id}
+                          wrap
+                          trailing={
+                            <StatusBadge tone={TASK_STATUS[task.status].tone} label={TASK_STATUS[task.status].label} />
+                          }
+                        >
+                          <Text fontSize="sm" fontWeight="medium" lineClamp={2}>
+                            {/* Step numbers, never the planner's internal keys. */}
+                            {tasks.data!.items.length > 1 ? `${index + 1}. ` : ""}
+                            {task.title}
+                          </Text>
+                          <Text fontSize="xs" color="textMuted">
+                            {[
+                              task.startedAt ? formatDuration(task.startedAt, task.finishedAt) : null,
+                              task.dependsOn.length
+                                ? `after ${task.dependsOn.length > 1 ? "steps" : "step"} ${task.dependsOn
+                                    .map((id) => {
+                                      const position = tasks.data!.items.findIndex((t) => t.id === id);
+                                      return position >= 0 ? String(position + 1) : "?";
+                                    })
+                                    .join(", ")}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </Text>
+                        </GroupedRow>
+                      ))}
+                    </GroupedList>
+                  )}
+                </Panel>
+              ) : null}
+              {decided.length > 0 ? (
+                <Stack gap="3" as="section" aria-label="Decided approvals">
+                  <Heading as="h2" fontSize="md" fontWeight="semibold" letterSpacing="title" px="1">
+                    Approvals
+                  </Heading>
+                  {decided.map((approval) => (
+                    <ApprovalCard key={approval.id} approval={approval} />
                   ))}
-                </GroupedList>
-              )}
-            </Panel>
-            {decided.length > 0 ? (
-              <Stack gap="3" as="section" aria-label="Decided approvals">
-                <Heading as="h2" fontSize="md" fontWeight="semibold" letterSpacing="title" px="1">
-                  Approvals
-                </Heading>
-                {decided.map((approval) => (
-                  <ApprovalCard key={approval.id} approval={approval} />
-                ))}
-              </Stack>
-            ) : null}
-          </Stack>
+                </Stack>
+              ) : null}
+            </Stack>
+          ) : null}
         </Grid>
       </Stack>
 

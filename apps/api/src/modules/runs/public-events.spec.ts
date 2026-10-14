@@ -71,4 +71,10 @@ describe("toPublicEvent", () => {
       }),
     ).toEqual({ Title: "Lunch", Text: "Soup", Decision: "Request changes" });
   });
+
+  it("shows every item a delete will move to the Trash", () => {
+    expect(publicApprovalDetails({ items: "~/Desktop/old.txt\n~/Desktop/tmp" })).toEqual({
+      Items: "~/Desktop/old.txt\n~/Desktop/tmp",
+    });
+  });
 });

@@ -21,13 +21,17 @@ export interface HomePath {
   display: string;
 }
 
-/** Resolves "~/Desktop/x", "Desktop/x" or "/Users/me/Desktop/x" inside `home`, or throws a ToolError. */
-export function homePath(input: string, home = homedir()): HomePath {
+/**
+ * Resolves "~/Desktop/x", "Desktop/x" or "/Users/me/Desktop/x" inside `home`, or throws a ToolError.
+ * `allowHome`: the home folder itself is fine too (looking around, never changing it).
+ */
+export function homePath(input: string, home = homedir(), options: { allowHome?: boolean } = {}): HomePath {
   const raw = input.trim();
   if (!raw) throw new ToolError("Say which file or folder.");
   const expanded = raw === "~" ? home : /^~[/\\]/.test(raw) ? join(home, raw.slice(2)) : raw;
   const absolute = resolve(isAbsolute(expanded) ? expanded : join(home, expanded));
   const rel = relative(home, absolute);
+  if (rel === "" && options.allowHome) return { absolute, display: "~" };
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
     throw new ToolError("DoStack only works with files inside your home folder (for example ~/Desktop).");
   }
@@ -43,7 +47,7 @@ export function homePath(input: string, home = homedir()): HomePath {
 }
 
 /** The nearest existing ancestor must really be inside home (a symlink can't lead elsewhere). */
-async function assertRealInside(path: string, home = homedir()): Promise<void> {
+export async function assertRealInside(path: string, home = homedir()): Promise<void> {
   let current = path;
   for (;;) {
     const real = await realpath(current).catch(() => null);
@@ -61,12 +65,12 @@ async function assertRealInside(path: string, home = homedir()): Promise<void> {
   }
 }
 
-async function kind(path: string): Promise<"file" | "folder" | null> {
+export async function kind(path: string): Promise<"file" | "folder" | null> {
   const info = await stat(path).catch(() => null);
   return info ? (info.isDirectory() ? "folder" : "file") : null;
 }
 
-const pathSchema = z.string().trim().min(1).max(500);
+export const pathSchema = z.string().trim().min(1).max(500);
 // Checked with refine, not .regex(): tool schemas go to the model as JSON Schema, and OpenAI rejects
 // Unicode classes such as \p{L} in `pattern` (which would fail every request using these tools).
 const appName = z
@@ -161,9 +165,9 @@ export function openInAppTool(open: PathOpener, examples: string): Tool<never> {
 }
 
 /** For summaries: the readable path, or the raw input when it isn't a valid one (the call will then fail). */
-function safeDisplay(path: string): string {
+export function safeDisplay(path: string): string {
   try {
-    return homePath(path).display;
+    return homePath(path, homedir(), { allowHome: true }).display;
   } catch {
     return path.trim().slice(0, 120);
   }

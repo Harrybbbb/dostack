@@ -2,6 +2,7 @@
 
 import { Box } from "@chakra-ui/react";
 import { motion, useMotionValue, useSpring } from "motion/react";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "@/lib/preferences";
 import { springs } from "@/theme/motion";
@@ -28,7 +29,9 @@ const IMMEDIATE = { stiffness: 4000, damping: 200, mass: 0.1 };
 export function AdaptiveCursor() {
   const finePointer = useMediaQuery("(hover: hover) and (pointer: fine)");
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  if (!finePointer) return null;
+  // The Mac app's notch floats over other apps: it keeps the system's pointer.
+  const notch = usePathname() === "/notch";
+  if (!finePointer || notch) return null;
   return <Pointer reducedMotion={reducedMotion} />;
 }
 

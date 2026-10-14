@@ -1,0 +1,5 @@
+silero_vad_v5.onnx: Silero VAD v5 (https://github.com/snakers4/silero-vad), MIT License,
+Copyright (c) 2020-present Silero Team. Taken from @ricky0123/vad-web 0.0.31.
+
+ort-wasm-simd-threaded.wasm (copied at build time by scripts/voice-assets.mjs): ONNX Runtime Web
+(https://github.com/microsoft/onnxruntime), MIT License, Copyright (c) Microsoft Corporation.

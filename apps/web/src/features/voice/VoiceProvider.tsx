@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  agentListSchema,
-  approvalListSchema,
-  createRunRequestSchema,
-  matchesHotkey,
-  runSchema,
-  VOICE_HOTKEY,
-  voiceStatusSchema,
-} from "@agentos/contracts";
+import { agentListSchema, matchesHotkey, VOICE_HOTKEY, voiceStatusSchema } from "@agentos/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import {
@@ -22,10 +14,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toaster } from "@/components/feedback/toaster";
-import { runKeys, sendRunMessage } from "@/features/runs/api/queries";
+import { runKeys } from "@/features/runs/api/queries";
 import { useCurrentWorkspace } from "@/features/workspaces/current-workspace";
-import { apiGet, apiRequest } from "@/lib/api/client";
-import { type VoiceApi } from "./dispatcher";
+import { apiGet } from "@/lib/api/client";
+import { desktopBridge } from "@/lib/desktop";
+import { voiceApi, workspacePath as base } from "./voice-api";
 import { VoiceController, type VoiceSnapshot } from "./voice-controller";
 import { VoiceIsland } from "./VoiceIsland";
 
@@ -48,50 +41,6 @@ export function useVoice(): VoiceContextValue {
   return value;
 }
 
-const base = (workspaceId: string) => `/v1/workspaces/${workspaceId}`;
-
-const api: VoiceApi = {
-  runStatus: async (workspaceId, runId) => {
-    const run = await apiGet(`${base(workspaceId)}/runs/${runId}`, runSchema);
-    return { status: run.status, agent: { id: run.agent.id, name: run.agent.name } };
-  },
-  sendMessage: async (workspaceId, runId, text) => {
-    await sendRunMessage(workspaceId, runId, { text: text.slice(0, 2_000), source: "VOICE" });
-  },
-  startRun: async (workspaceId, agentId, objective, followUpOf, timing) => {
-    // No agent named: DoStack hands the request to the best fit (ADR 0016).
-    const run = await apiRequest(
-      agentId ? `${base(workspaceId)}/agents/${agentId}/runs` : `${base(workspaceId)}/runs`,
-      {
-        method: "POST",
-        body: createRunRequestSchema.parse({
-          objective: objective.slice(0, 4_000),
-          idempotencyKey: crypto.randomUUID(),
-          source: "VOICE",
-          ...(followUpOf && { followUpOf }),
-          ...(timing && { timing }),
-        }),
-        schema: runSchema,
-      },
-    );
-    return { id: run.id, agent: { id: run.agent.id, name: run.agent.name } };
-  },
-  pendingApproval: async (workspaceId, runId) => {
-    const page = await apiGet(
-      `${base(workspaceId)}/approvals?status=PENDING&runId=${runId}&limit=100`,
-      approvalListSchema,
-    );
-    const oldest = page.items.at(-1);
-    return oldest ? { id: oldest.id, summary: oldest.summary } : null;
-  },
-  decide: async (workspaceId, approvalId, decision) => {
-    await apiRequest(`${base(workspaceId)}/approvals/${approvalId}/${decision}`, { method: "POST", body: {} });
-  },
-  cancelRun: async (workspaceId, runId) => {
-    await apiRequest(`/v1/workspaces/${workspaceId}/runs/${runId}/cancel`, { method: "POST", schema: runSchema });
-  },
-};
-
 const isMac = () =>
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -111,7 +60,7 @@ function useShortcutLabel(): string {
 export function VoiceProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [controller] = useState(() => new VoiceController(api));
+  const [controller] = useState(() => new VoiceController(voiceApi));
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   const availability = useQuery({
     queryKey: ["voice", "status"],
@@ -150,6 +99,9 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const shortcut = useShortcutLabel();
 
   const toggleAnyAgent = useCallback(() => {
+    // In the Mac app the notch listens, wherever the person is working (ADR 0017).
+    const desktop = desktopBridge();
+    if (desktop) return desktop.voice.toggle();
     if (!available || !workspaceId) return;
     if (controller.getSnapshot().status !== "idle") return controller.stop();
     void queryClient

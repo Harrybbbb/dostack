@@ -22,8 +22,10 @@ export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["SUCCEEDED", "FAILED
 export const isTerminalRunStatus = (status: RunStatus) => TERMINAL_RUN_STATUSES.includes(status);
 
 /**
- * Allowed run transitions. A finished run never moves again; retrying means a
- * new run. Enforced by the API and the worker before every status write.
+ * Allowed run transitions. Enforced by the API and the worker before every status write. A finished run
+ * moves again only when the person continues it (a message with `continue`, ADR 0017): a succeeded or
+ * failed run is queued once more and the worker adds a follow-up step. Cancelled and timed-out runs never
+ * move again; retrying means a new run.
  */
 const RUN_TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
   QUEUED: ["PLANNING", "RUNNING", "CANCELLED", "CANCEL_REQUESTED", "FAILED", "TIMED_OUT"],
@@ -31,8 +33,8 @@ const RUN_TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
   RUNNING: ["WAITING_FOR_APPROVAL", "SUCCEEDED", "FAILED", "CANCEL_REQUESTED", "CANCELLED", "TIMED_OUT"],
   WAITING_FOR_APPROVAL: ["RUNNING", "CANCELLED", "CANCEL_REQUESTED", "FAILED", "TIMED_OUT"],
   CANCEL_REQUESTED: ["CANCELLED", "FAILED", "TIMED_OUT", "SUCCEEDED"],
-  SUCCEEDED: [],
-  FAILED: [],
+  SUCCEEDED: ["QUEUED"],
+  FAILED: ["QUEUED"],
   CANCELLED: [],
   TIMED_OUT: [],
 };
@@ -162,6 +164,11 @@ export const RUN_MESSAGE_SOURCES = ["TYPED", "VOICE"] as const;
 export const sendRunMessageRequestSchema = z.strictObject({
   text: z.string().trim().min(1, "Say what the agent should do.").max(2_000, "Use at most 2,000 characters."),
   source: z.enum(RUN_MESSAGE_SOURCES).default("TYPED"),
+  /**
+   * Keep going with a run that already succeeded or failed (the Mac app's voice notch, ADR 0017): it picks up
+   * again with this message instead of refusing. Without it, finished runs answer 409 `RUN_FINISHED`.
+   */
+  continue: z.boolean().optional(),
 });
 export type SendRunMessageRequest = z.output<typeof sendRunMessageRequestSchema>;
 

@@ -16,11 +16,12 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -130,7 +131,7 @@ _POWERSHELL_PRELUDE = (
     "$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\n"
     "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false"
 )
-#: Tools only a Mac has (Notes, Reminders, AppleScript); a Windows runner refuses them.
+#: Tools only a Mac has (Notes, Reminders, AppleScript, the Trash, screenshots); Windows runners refuse them.
 MAC_ONLY_TOOLS = (
     "list_notes",
     "read_note",
@@ -138,6 +139,8 @@ MAC_ONLY_TOOLS = (
     "list_reminders",
     "create_reminder",
     "run_applescript",
+    "move_to_trash",
+    "take_screenshot",
 )
 
 
@@ -473,6 +476,23 @@ end run""",
         return create_file(str(args["path"]), str(args.get("content") or ""))
     if tool == "open_in_app":
         return open_in_app(str(args["path"]), str(args["app"]) if args.get("app") else None)
+    if tool == "list_folder":
+        return list_folder(str(args.get("path") or "~/Desktop"))
+    if tool == "find_files":
+        return find_files(
+            str(args.get("folder") or "~"),
+            str(args["name_contains"]) if args.get("name_contains") else None,
+            str(args["extension"]) if args.get("extension") else None,
+            str(args.get("kind") or "any"),
+        )
+    if tool == "read_file":
+        return read_file(str(args["path"]))
+    if tool == "move_to_trash":
+        return move_to_trash([str(path) for path in args["paths"]])
+    if tool == "take_screenshot":
+        return take_screenshot(
+            str(args["app"]) if args.get("app") else None, str(args["path"]) if args.get("path") else None
+        )
     if tool == "run_powershell":
         if not windows:
             raise ToolFailure("PowerShell scripts need this runner to be on a Windows PC.")
@@ -496,8 +516,11 @@ MAX_FILE_BYTES = 200_000
 _APP_NAME = re.compile(r"^[\w .&'()+-]{1,60}$")
 
 
-def home_path(raw: str, home: Path | None = None) -> tuple[Path, str]:
-    """(absolute path, "~/…" for display) inside home; never hidden folders, ~/Library or ~/AppData."""
+def home_path(raw: str, home: Path | None = None, *, allow_home: bool = False) -> tuple[Path, str]:
+    """(absolute path, "~/…" for display) inside home; never hidden folders, ~/Library or ~/AppData.
+
+    `allow_home`: the home folder itself is fine too (looking around, never changing it).
+    """
     home = (home or Path.home()).resolve()
     text = raw.strip()
     if not text:
@@ -508,6 +531,8 @@ def home_path(raw: str, home: Path | None = None) -> tuple[Path, str]:
         parts = absolute.relative_to(home).parts
     except ValueError:
         parts = ()
+    if not parts and allow_home and absolute == home:
+        return home, "~"
     if not parts:
         raise ToolFailure("DoStack only works with files inside your home folder (for example ~/Desktop).")
     if any(part.startswith(".") for part in parts):
@@ -562,6 +587,298 @@ def open_in_app(raw: str, app: str | None) -> str:
     if done.returncode != 0:
         raise ToolFailure(f"Couldn't open it in {app}. Is the app installed?" if app else "Couldn't open it.")
     return f"Opened {shown}{f' in {app}' if app else ''}."
+
+
+# ── looking at files, and the Trash (mirror apps/worker/src/capabilities/desktop/browse.ts) ──
+
+_SKIPPED_FOLDERS = ("node_modules", "library", "appdata")
+_SECRET_FILE = re.compile(
+    r"^(?:id_[a-z0-9]+(?:\.pub)?|credentials(?:\.json)?|.*\.(?:pem|key|p12|pfx|keychain|keychain-db|kdbx|gpg|asc|ovpn)"
+    r"|.*(?:password|passwd|secret|token).*)$",
+    re.IGNORECASE,
+)
+_MAX_LISTED = 200
+_MAX_READ_BYTES = 2_000_000
+_READ_CHARS = 7_000
+_MAX_VISITED = 20_000
+_MAX_DEPTH = 6
+_TRASH_SCRIPT = """on run argv
+  set theItems to {}
+  repeat with p in argv
+    set end of theItems to (POSIX file (p as text)) as alias
+  end repeat
+  tell application "Finder" to delete theItems
+  return (count of theItems) as text
+end run"""
+
+
+def _size(count: int) -> str:
+    if count < 1_000:
+        return f"{count} B"
+    if count < 1_000_000:
+        return f"{round(count / 1_000)} KB"
+    if count < 1_000_000_000:
+        return f"{count / 1_000_000:.1f} MB"
+    return f"{count / 1_000_000_000:.1f} GB"
+
+
+def _day(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%d")
+
+
+def _folder_to_browse(raw: str) -> tuple[Path, str]:
+    path, shown = home_path(raw, allow_home=True)
+    if not path.exists():
+        raise ToolFailure(f"{shown} doesn't exist.")
+    if not path.is_dir():
+        raise ToolFailure(f"{shown} is a file. Use read_file to read it.")
+    return path, shown
+
+
+def list_folder(raw: str) -> str:
+    path, shown = _folder_to_browse(raw)
+    folders: list[str] = []
+    files: list[str] = []
+    repositories = 0
+    for entry in sorted(path.iterdir(), key=lambda item: item.name):
+        if entry.name.startswith("."):
+            continue
+        try:
+            info = entry.stat()
+        except OSError:
+            continue
+        if entry.is_dir():
+            repository = (entry / ".git").exists()
+            repositories += repository
+            folders.append(
+                f"- {entry.name}/{' (Git repository)' if repository else ''} · modified {_day(info.st_mtime)}"
+            )
+        else:
+            files.append(f"- {entry.name} · {_size(info.st_size)} · modified {_day(info.st_mtime)}")
+    repos = ""
+    if repositories:
+        repos = f" ({repositories} {'is a Git repository' if repositories == 1 else 'are Git repositories'})"
+    heading = (
+        f"{shown}: {len(folders)} folder{'' if len(folders) == 1 else 's'}{repos}, "
+        f"{len(files)} file{'' if len(files) == 1 else 's'} (hidden items not shown)."
+    )
+    lines = (["Folders:", *folders] if folders else []) + (["Files:", *files] if files else [])
+    listed = lines[: _MAX_LISTED + 2]
+    more = f"\n… and {len(lines) - len(listed)} more." if len(lines) > len(listed) else ""
+    return truncate("\n".join([heading, *listed]) + more)
+
+
+def read_file(raw: str) -> str:
+    if _SECRET_FILE.match(Path(raw.strip()).name):
+        raise ToolFailure("DoStack doesn't read keys, certificates or password files.")
+    path, shown = home_path(raw)
+    if not path.exists():
+        raise ToolFailure(f"{shown} doesn't exist.")
+    if path.is_dir():
+        raise ToolFailure(f"{shown} is a folder. Use list_folder to see what's in it.")
+    total = path.stat().st_size
+    if total > _MAX_READ_BYTES:
+        raise ToolFailure(f"{shown} is too large to read ({_size(total)}).")
+    with path.open("rb") as handle:
+        data = handle.read(min(total, _READ_CHARS * 4))
+    if b"\0" in data[:8_000]:
+        raise ToolFailure(f"{shown} isn't a text file (it may be a PDF, an image or an app file).")
+    text = data.decode("utf-8", errors="replace")
+    cut = len(text) > _READ_CHARS or total > len(data)
+    return f"{shown} ({_size(total)}):\n{text[:_READ_CHARS]}" + (
+        "\n… [only the start of the file is shown]" if cut else ""
+    )
+
+
+def find_files(raw: str, name_contains: str | None, extension: str | None, kind: str) -> str:
+    root, shown = _folder_to_browse(raw)
+    needle = name_contains.lower() if name_contains else None
+    suffix = "." + extension.lstrip(".").lower() if extension else None
+    found: list[str] = []
+    visited = 0
+    complete = True
+    queue: list[tuple[Path, str, int]] = [(root, shown, 0)]
+    while queue and complete:
+        current, display, depth = queue.pop(0)
+        try:
+            entries = sorted(current.iterdir(), key=lambda item: item.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            visited += 1
+            if visited > _MAX_VISITED:
+                complete = False
+                break
+            child = f"~/{entry.name}" if display == "~" else f"{display}/{entry.name}"
+            if entry.is_dir():
+                if entry.name.lower() in _SKIPPED_FOLDERS:
+                    continue
+                repository = (entry / ".git").exists()
+                if kind == "git_repository":
+                    if repository:
+                        found.append(child)
+                    elif depth + 1 < _MAX_DEPTH:
+                        queue.append((entry, child, depth + 1))
+                    continue
+                if kind != "file" and not suffix and (not needle or needle in entry.name.lower()):
+                    found.append(f"{child}/{' (Git repository)' if repository else ''}")
+                if depth + 1 < _MAX_DEPTH:
+                    queue.append((entry, child, depth + 1))
+            elif entry.is_file() and kind in ("any", "file"):
+                name = entry.name.lower()
+                if (not needle or needle in name) and (not suffix or Path(name).suffix == suffix):
+                    found.append(child)
+    scope = f"in {shown} (up to {_MAX_DEPTH} folders deep, hidden folders and node_modules skipped)"
+    limit = "" if complete else f"\nStopped after looking at {_MAX_VISITED:,} items, so there may be more."
+    repositories = kind == "git_repository"
+    if not found:
+        return f"Found no {'Git repositories' if repositories else 'matches'} {scope}.{limit}"
+    noun = (
+        ("Git repository" if len(found) == 1 else "Git repositories")
+        if repositories
+        else ("match" if len(found) == 1 else "matches")
+    )
+    listed = found[:_MAX_LISTED]
+    more = f"\n… and {len(found) - len(listed)} more." if len(found) > len(listed) else ""
+    return truncate(
+        f"Found {len(found)} {noun} {scope}:\n" + "\n".join(f"- {p}" for p in listed) + more + limit
+    )
+
+
+def move_to_trash(raws: list[str]) -> str:
+    if not 1 <= len(raws) <= 50:
+        raise ToolFailure("Say which items to move to the Trash (at most 50).")
+    targets: list[tuple[Path, str]] = []
+    for raw in raws:
+        path, shown = home_path(raw)
+        # A whole top-level folder (~/Desktop, ~/Documents) is never deleted, even with approval.
+        if "/" not in shown[2:]:
+            raise ToolFailure(f"DoStack won't delete {shown} itself; pick the items inside it.")
+        if not path.exists():
+            raise ToolFailure(f"{shown} doesn't exist (nothing was deleted).")
+        targets.append((path, shown))
+    try:
+        run_applescript(_TRASH_SCRIPT, [str(path) for path, _ in targets])
+    except ToolFailure as error:
+        raise ToolFailure(
+            "Couldn't move them to the Trash. "
+            "If macOS asked whether DoStack may control Finder, allow it and try again."
+        ) from error
+    left = [shown for path, shown in targets if path.exists()]
+    if left:
+        raise ToolFailure(f"These are still there: {', '.join(left)}.")
+    moved = ", ".join(shown for _, shown in targets)
+    return f"Moved to the Trash: {moved}. They can be put back from the Trash."
+
+
+# ── screenshots (mirror apps/worker/src/capabilities/desktop/screenshot.ts) ──
+
+_WINDOW_SCRIPT = """
+ObjC.import("CoreGraphics");
+ObjC.bindFunction("CGPreflightScreenCaptureAccess", ["bool", []]);
+ObjC.bindFunction("CGRequestScreenCaptureAccess", ["bool", []]);
+function run(argv) {
+  var app = (argv[0] || "").toLowerCase();
+  var allowed = $.CGPreflightScreenCaptureAccess();
+  // Not allowed yet: ask, like any Mac app. macOS shows its own prompt and lists the app under Screen &
+  // System Audio Recording (an app that never asked isn't listed, so people couldn't find it to turn on).
+  if (!allowed) $.CGRequestScreenCaptureAccess();
+  var windows = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(
+    $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID))) || [];
+  var match = app ? windows.filter(function (w) {
+    return w.kCGWindowLayer === 0 && String(w.kCGWindowOwnerName).toLowerCase() === app &&
+      w.kCGWindowBounds.Width > 80 && w.kCGWindowBounds.Height > 80;
+  })[0] : null;
+  return JSON.stringify({ allowed: allowed, window: match ? match.kCGWindowNumber : null,
+    owner: match ? String(match.kCGWindowOwnerName) : null });
+}"""
+
+
+def _probe_windows(app: str | None) -> dict[str, Any]:
+    done = subprocess.run(  # noqa: S603 - fixed program, the app name travels as argv
+        ["/usr/bin/osascript", "-l", "JavaScript", "-e", _WINDOW_SCRIPT, app or ""],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    try:
+        found: dict[str, Any] = json.loads(done.stdout.strip())
+    except ValueError as error:
+        raise ToolFailure("macOS couldn't take the screenshot.") from error
+    return found
+
+
+def responsible_app(pid: int | None = None) -> str | None:
+    """The app macOS asks permissions of for this process: the nearest `.app` it was started from."""
+    current = pid or os.getpid()
+    for _ in range(20):
+        if current <= 1:
+            return None
+        done = subprocess.run(  # noqa: S603 - fixed program and numeric argument
+            ["/bin/ps", "-o", "ppid=,comm=", "-p", str(current)], capture_output=True, text=True, check=False
+        )
+        parts = done.stdout.strip().split(None, 1)
+        if len(parts) < 2:
+            return None
+        app = re.search(r"/([^/]+)\.app/Contents/MacOS/", parts[1])
+        if app:
+            return app.group(1)
+        current = int(parts[0])
+    return None
+
+
+def _screenshot_name(app: str | None) -> str:
+    now = datetime.now()
+    return f"Screenshot{f' {app}' if app else ''} {now:%Y-%m-%d} at {now:%H.%M.%S}.png"
+
+
+def take_screenshot(app: str | None, raw: str | None) -> str:
+    if sys.platform != "darwin":
+        raise ToolFailure("Screenshots need this runner to be on a Mac.")
+    if app and not _APP_NAME.match(app):
+        raise ToolFailure("Use the app's name as it appears in Applications.")
+    target, shown = home_path(raw or "~/Desktop", allow_home=True)
+    if target.suffix.lower() != ".png":
+        if target.is_file():
+            raise ToolFailure(f"{shown} is a file, not a folder.")
+        name = _screenshot_name(app)
+        target, shown = target / name, f"{shown}/{name}"
+    if not target.parent.is_dir():
+        raise ToolFailure(f"The folder for {shown} doesn't exist. Create it first, or save to the Desktop.")
+    stem, file = target.with_suffix(""), target
+    for n in range(2, 100):
+        if not file.exists():
+            break
+        file = stem.with_name(f"{stem.name} {n}").with_suffix(".png")
+    shown = f"{shown.rsplit('/', 1)[0]}/{file.name}"
+    found = _probe_windows(app)
+    if not found.get("allowed"):
+        owner = responsible_app() or "the app that runs the DoStack runner"
+        raise ToolFailure(
+            f"macOS hasn't allowed {owner} to record the screen. macOS just asked about it: allow it in "
+            f"System Settings → Privacy & Security → Screen & System Audio Recording (turn on {owner}; "
+            f"if it isn't listed, add it with +), then quit and reopen {owner} and try again."
+        )
+    if app and found.get("window") is None:
+        opened = subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, timeout=15, check=False)  # noqa: S603
+        if opened.returncode != 0:
+            raise ToolFailure(f"Couldn't open {app}. Is it installed?")
+        for _ in range(10):
+            time.sleep(0.3)
+            found = _probe_windows(app)
+            if found.get("window") is not None:
+                break
+        else:
+            raise ToolFailure(f"{app} has no window open to capture.")
+    window = found.get("window")
+    args = ["-x", "-o", "-l", str(window), str(file)] if window is not None else ["-x", "-m", str(file)]
+    done = subprocess.run(["/usr/sbin/screencapture", *args], capture_output=True, timeout=20, check=False)  # noqa: S603
+    if done.returncode != 0 or not file.exists() or file.stat().st_size == 0:
+        raise ToolFailure("macOS couldn't take the screenshot.")
+    return f"Saved a screenshot of {found.get('owner') or 'the screen'} to {shown}."
 
 
 # ── Claude Code ─────────────────────────────────────────────────────────────

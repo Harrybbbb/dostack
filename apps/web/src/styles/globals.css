@@ -55,3 +55,25 @@ html.custom-cursor
   ) {
   cursor: text !important;
 }
+
+/*
+ * DoStack for Mac (apps/desktop, `data-desktop` from the theme script). The window has no title bar: the
+ * toolbar drags the window like one, while its controls stay clickable.
+ */
+html[data-desktop="mac"] header {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+
+html[data-desktop="mac"] header :is(a, button, input, select, textarea, [role="button"], [tabindex]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* The voice notch page (/notch) draws only the notch; the window around it is see-through. */
+html:has([data-notch-root]),
+html:has([data-notch-root]) body {
+  background: transparent !important;
+  overflow: hidden;
+}

@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import {
+  canTransitionRun,
   type CreateRunRequest,
   isTerminalRunStatus,
   type Page,
@@ -336,6 +337,10 @@ export class RunsService {
    * and hands the message to every running step; a run never finishes with a message unread. Anything
    * waiting for approval is cancelled, since the person changed course (the agent asks again if it
    * still needs to), and a run parked on approvals resumes.
+   *
+   * With `continue` (the Mac app's voice notch, ADR 0017), a run that succeeded or failed picks up again
+   * instead of answering 409: it's queued once more and the worker handles the message as a follow-up step
+   * that sees the earlier results. Cancelled and timed-out runs stay finished.
    */
   async sendMessage(
     membership: WorkspaceMembership,
@@ -357,10 +362,11 @@ export class RunsService {
       );
     }
 
-    const { message, sequence, resumed } = await this.prisma.$transaction(async (tx) => {
+    const { message, sequence, resumed, continued } = await this.prisma.$transaction(async (tx) => {
       await lockRun(tx, run.id);
       const current = await tx.run.findUniqueOrThrow({ where: { id: run.id }, select: { status: true } });
-      if (isTerminalRunStatus(current.status)) throw runFinished();
+      const continuing = request.continue === true && canTransitionRun(current.status, "QUEUED");
+      if (isTerminalRunStatus(current.status) && !continuing) throw runFinished();
       if (current.status === "CANCEL_REQUESTED") {
         throw new ConflictException({ code: "RUN_STOPPING", message: "This run is stopping. Start a new one." });
       }
@@ -404,7 +410,20 @@ export class RunsService {
         }
       }
       let resume = false;
-      if (current.status === "WAITING_FOR_APPROVAL") {
+      if (continuing) {
+        // Its earlier steps and results stay; the worker adds one for this message and finishes again.
+        await tx.run.update({
+          where: { id: run.id },
+          data: { status: "QUEUED", finishedAt: null, summary: null, errorSummary: null },
+        });
+        last = await appendRunEvent(tx, {
+          runId: run.id,
+          workspaceId: run.workspaceId,
+          type: "run.status",
+          payload: { from: current.status, to: "QUEUED", reason: "Continued by a person." },
+        });
+        resume = true;
+      } else if (current.status === "WAITING_FOR_APPROVAL") {
         await tx.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
         last = await appendRunEvent(tx, {
           runId: run.id,
@@ -414,7 +433,7 @@ export class RunsService {
         });
         resume = true;
       }
-      return { message: created, sequence: last.sequence, resumed: resume };
+      return { message: created, sequence: last.sequence, resumed: resume, continued: continuing };
     });
 
     await this.stream.notify(run.id, sequence);
@@ -426,7 +445,7 @@ export class RunsService {
       action: "run.interrupted",
       targetType: "run",
       targetId: run.id,
-      metadata: { source: request.source },
+      metadata: { source: request.source, ...(continued && { continued: true }) },
     });
     return {
       message: {

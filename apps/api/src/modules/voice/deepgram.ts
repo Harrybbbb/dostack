@@ -37,6 +37,8 @@ export function deepgramListenUrl(options: DeepgramOptions): string {
 
 const resultsSchema = z.object({
   type: z.literal("Results"),
+  start: z.number().optional(),
+  duration: z.number().optional(),
   is_final: z.boolean().optional(),
   speech_final: z.boolean().optional(),
   channel: z.object({ alternatives: z.array(z.object({ transcript: z.string() })).min(1) }),
@@ -63,5 +65,7 @@ export function toVoiceMessage(raw: string): VoiceServerMessage | null {
   const speechFinal = results.data.speech_final === true;
   // Empty interim results are noise; an empty final still matters when it marks the end of a phrase.
   if (!text.trim() && !(isFinal && speechFinal)) return null;
-  return { type: "transcript", text, isFinal, speechFinal };
+  const { start, duration } = results.data;
+  const end = start !== undefined && duration !== undefined ? Math.round((start + duration) * 1000) / 1000 : undefined;
+  return { type: "transcript", text, isFinal, speechFinal, ...(end !== undefined && end >= 0 && { end }) };
 }
